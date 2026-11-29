@@ -137,6 +137,92 @@ class YouTubeAccount(context: Context, private val http: OkHttpClient) {
         call("like/dislike", JSONObject().put("target", JSONObject().put("videoId", videoId)))
     }
 
+    // ---------------------------------------------------------------- playlists & history (for syncing)
+
+    /** A playlist on your YouTube account. */
+    data class YtPlaylist(val id: String, val title: String)
+
+    /** Your own playlists on YouTube (not Watch later / Liked videos). */
+    suspend fun myPlaylists(): List<YtPlaylist> {
+        val j = call("playlist/get_add_to_playlist", JSONObject().put("videoIds", JSONArray().put("dQw4w9WgXcQ")).put("excludeWatchLater", true))
+        val out = LinkedHashMap<String, YtPlaylist>()
+        walk(j) { k, o ->
+            if (k == "playlistAddToOptionRenderer") {
+                val id = o.optString("playlistId")
+                if (id.isNotBlank() && id != "WL" && id != "LL") out[id] = YtPlaylist(id, text(o.opt("title")) ?: "Untitled")
+            }
+        }
+        return out.values.toList()
+    }
+
+    /** Every video in a list ("WL", "LL" or a playlist id), in YouTube's order. */
+    suspend fun playlistVideos(playlistId: String, maxPages: Int = 25): List<VideoItem> {
+        val pages = BrowsePages("VL$playlistId")
+        val out = LinkedHashMap<String, VideoItem>()
+        var n = 0
+        while (!pages.done && n++ < maxPages) {
+            pages.load().forEach { if (it is YtItem.Video) out.putIfAbsent(it.v.id, it.v) }
+        }
+        return out.values.toList()
+    }
+
+    suspend fun addToPlaylist(playlistId: String, videoId: String) {
+        when (playlistId) {
+            "LL" -> like(videoId, true)
+            else -> call(
+                "browse/edit_playlist",
+                JSONObject().put("playlistId", playlistId)
+                    .put("actions", JSONArray().put(JSONObject().put("action", "ACTION_ADD_VIDEO").put("addedVideoId", videoId))),
+            )
+        }
+    }
+
+    suspend fun removeFromPlaylist(playlistId: String, videoId: String) {
+        when (playlistId) {
+            "LL" -> like(videoId, false)
+            else -> call(
+                "browse/edit_playlist",
+                JSONObject().put("playlistId", playlistId)
+                    .put("actions", JSONArray().put(JSONObject().put("action", "ACTION_REMOVE_VIDEO_BY_VIDEO_ID").put("removedVideoId", videoId))),
+            )
+        }
+    }
+
+    /** Makes a new private playlist on YouTube; returns its id. */
+    suspend fun createPlaylist(title: String, videoIds: List<String>): String? {
+        val j = call(
+            "playlist/create",
+            JSONObject().put("title", title).put("privacyStatus", "PRIVATE").put("videoIds", JSONArray(videoIds.take(200))),
+        )
+        return j.optString("playlistId").takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Tells YouTube you watched this video, so it shows in your YouTube history (and shapes your
+     * recommendations), the same way youtube.com does when a video starts.
+     */
+    suspend fun reportWatch(videoId: String) {
+        val j = call("player", JSONObject().put("videoId", videoId))
+        val base = j.optJSONObject("playbackTracking")?.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl")
+            ?.takeIf { it.isNotBlank() } ?: return
+        val cookies = _cookies.value ?: return
+        val sapisid = sapisid(cookies) ?: return
+        val cpnChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        val cpn = (1..16).map { cpnChars.random() }.joinToString("")
+        val url = base.replace("https://s.youtube.com", ORIGIN) + "&ver=2&c=WEB&cver=$CLIENT_VERSION&cpn=$cpn"
+        withContext(Dispatchers.IO) {
+            http.newCall(
+                Request.Builder().url(url)
+                    .header("Cookie", cookies)
+                    .header("Authorization", authHeader(sapisid))
+                    .header("X-Origin", ORIGIN)
+                    .header("X-Goog-AuthUser", "0")
+                    .header("User-Agent", USER_AGENT)
+                    .build()
+            ).execute().close()
+        }
+    }
+
     // ---------------------------------------------------------------- talking to YouTube
 
     private inner class BrowsePages(private val browseId: String) : Pages<YtItem> {

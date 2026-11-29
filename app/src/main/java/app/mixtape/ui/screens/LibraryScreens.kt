@@ -261,6 +261,8 @@ fun PlaylistScreen(playlistId: Long, onBack: () -> Unit, startDownloadedOnly: Bo
         app.mixtape.ui.components.sortSongs(filtered, songSort, playStats) { t, i -> position[t.key] ?: i.toLong() }
     }
     val downloadedHere = tracks.count { it.key in downloaded }
+    val ytSignedIn by container.youtubeAccount.signedIn.collectAsStateWithLifecycle()
+    val ytLinks by container.youtubeSync.links.collectAsStateWithLifecycle()
     val resumeOn by container.resume.playlists.collectAsStateWithLifecycle()
     val remembering = playlistId in resumeOn
     val resumeVersion by container.resume.version.collectAsStateWithLifecycle()
@@ -377,6 +379,23 @@ fun PlaylistScreen(playlistId: Long, onBack: () -> Unit, startDownloadedOnly: Bo
                         FilledTonalButton(onClick = { actions.makeClean(playlist?.name ?: "Playlist", tracks) }) {
                             Icon(Icons.Filled.CleaningServices, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
                             Text("Clean version")
+                        }
+                        if (ytSignedIn) {
+                            val linked = ytLinks[playlistId]
+                            FilledTonalButton(onClick = {
+                                if (linked != null) {
+                                    container.youtubeSync.unlink(playlistId)
+                                    Toast.makeText(context, "Stopped syncing with YouTube (the YouTube playlist stays)", Toast.LENGTH_LONG).show()
+                                } else scope.launch {
+                                    Toast.makeText(context, "Putting this playlist on YouTube...", Toast.LENGTH_SHORT).show()
+                                    container.youtubeSync.linkToYouTube(playlistId, playlist?.name ?: "Mixtape playlist")
+                                        .onSuccess { Toast.makeText(context, "On YouTube now. Changes on either side will sync.", Toast.LENGTH_LONG).show() }
+                                        .onFailure { Toast.makeText(context, "Couldn't put it on YouTube: ${it.message}", Toast.LENGTH_LONG).show() }
+                                }
+                            }) {
+                                Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                                Text(if (linked != null) "Synced with YouTube" else "Sync with YouTube")
+                            }
                         }
                     }
                 },

@@ -61,6 +61,7 @@ class MixtapeApp : Application(), coil.ImageLoaderFactory {
         DownloadController.createChannel(this)
 
         val c = container
+        c.youtubeSync // starts keeping YouTube and Mixtape in step
         c.library.onPlaylistDeleted = { syncId -> c.cloud.onPlaylistDeleted(syncId) }
         c.downloads.onDeleted = { key -> c.cloud.onDownloadDeleted(key) }
         c.cloud.start(
@@ -121,6 +122,9 @@ class AppContainer(context: Context) {
 
     /** Your own YouTube account, if you've signed in (recommendations, subscriptions feed, likes). */
     val youtubeAccount = app.mixtape.source.YouTubeAccount(context, http)
+
+    /** Watch later, Liked videos and playlists kept the same in Mixtape and on YouTube. */
+    val youtubeSync by lazy { app.mixtape.source.YouTubeSync(context, youtubeAccount, library).also { it.start() } }
 
     val subscriptions = SubscriptionRepository(context, db.subscriptions(), http).also { repo ->
         // Subscribing in Mixtape also subscribes on YouTube when you're signed in.

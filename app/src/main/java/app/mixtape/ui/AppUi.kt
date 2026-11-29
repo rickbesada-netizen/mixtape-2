@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -258,7 +260,9 @@ fun MixtapeAppUi(container: AppContainer) {
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
                 if (showChrome) {
-                    Column {
+                    // In Videos there's no app tab bar under the music player, so it keeps itself
+                    // clear of the phone's back / home buttons.
+                    Column(if (route == "videos") Modifier.navigationBarsPadding() else Modifier) {
                         if (playerState.nowPlaying != null) {
                             MiniPlayer(playerState, onOpen = { nav.navigate("nowplaying") })
                         }
@@ -286,7 +290,7 @@ fun MixtapeAppUi(container: AppContainer) {
             NavHost(
                 navController = nav,
                 startDestination = "home",
-                modifier = Modifier.padding(padding),
+                modifier = Modifier.padding(padding).consumeWindowInsets(padding),
             ) {
                 composable("home") {
                     HomeScreen(
@@ -421,6 +425,7 @@ fun MixtapeAppUi(container: AppContainer) {
                     videoId = sessionVideo,
                     minimized = VideoSession.minimized,
                     miniBottomPadding = when {
+                        route == "videos" && playerState.nowPlaying != null -> 136.dp
                         route == "videos" -> 64.dp
                         playerState.nowPlaying != null && showChrome -> 152.dp
                         showChrome -> 88.dp

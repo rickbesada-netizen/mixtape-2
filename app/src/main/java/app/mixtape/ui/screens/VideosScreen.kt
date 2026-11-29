@@ -535,7 +535,7 @@ private fun YouSection(
             onDismissRequest = { confirmSignOut = false },
             title = { Text("Sign out of YouTube?") },
             text = { Text("Home goes back to Mixtape's own picks. Your subscriptions stay in Mixtape.") },
-            confirmButton = { TextButton(onClick = { container.youtubeAccount.signOut(); VideosCache.lists.clear(); confirmSignOut = false }) { Text("Sign out") } },
+            confirmButton = { TextButton(onClick = { container.youtubeAccount.signOut(); container.youtubeSync.reset(); VideosCache.lists.clear(); confirmSignOut = false }) { Text("Sign out") } },
             dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
         )
     }
@@ -641,10 +641,23 @@ private fun YouSection(
                     else TextButton(onClick = { signingIn = true }) { Text("Sign in") }
                 }
             }
+            if (ytSignedIn) {
+                val syncStatus by container.youtubeSync.status.collectAsStateWithLifecycle()
+                val syncing by container.youtubeSync.running.collectAsStateWithLifecycle()
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (syncing) "Syncing Watch later, Liked videos and playlists with YouTube..."
+                        else syncStatus ?: "Watch later, Liked videos and your playlists sync with YouTube",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(enabled = !syncing, onClick = { container.youtubeSync.syncNow() }) { Text("Sync now") }
+                }
+            }
         }
         item {
             Row(
-                Modifier.fillMaxWidth().clickable { open = YouList.HISTORY }.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
+                Modifier.fillMaxWidth().clickable { if (ytSignedIn) remote = "FEhistory" else open = YouList.HISTORY }.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("History", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -684,14 +697,13 @@ private fun YouSection(
             Text("Library", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 4.dp))
             LibraryRow(Icons.Outlined.ThumbUp, "Liked videos", "${liked.size} videos", liked.firstOrNull()?.thumbnail) { open = YouList.LIKED }
             LibraryRow(Icons.Filled.WatchLater, "Watch later", "${later.size} videos", later.firstOrNull()?.thumbnail) { open = YouList.LATER }
-            LibraryRow(Icons.Filled.History, "History", "${history.size} videos", history.firstOrNull()?.video?.thumbnail) { open = YouList.HISTORY }
+            LibraryRow(
+                Icons.Filled.History, "History",
+                if (ytSignedIn) "Everything you've watched, here and on YouTube" else "${history.size} videos",
+                history.firstOrNull()?.video?.thumbnail,
+            ) { if (ytSignedIn) remote = "FEhistory" else open = YouList.HISTORY }
             LibraryRow(Icons.Filled.Download, "Downloads", "Videos and songs on this phone", null, openDownloads)
-            if (ytSignedIn) {
-                Text("On your YouTube account", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 4.dp))
-                LibraryRow(Icons.Filled.WatchLater, "Watch later", "From YouTube", null) { remote = "VLWL" }
-                LibraryRow(Icons.Outlined.ThumbUp, "Liked videos", "From YouTube", null) { remote = "VLLL" }
-                LibraryRow(Icons.Filled.History, "Watch history", "From YouTube", null) { remote = "FEhistory" }
-            }
+
             Spacer(Modifier.height(24.dp))
         }
     }

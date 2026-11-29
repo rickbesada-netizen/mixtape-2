@@ -390,6 +390,8 @@ fun VideoScreen(
         runCatching { YouTubeVideo.options(videoId) }
             .onSuccess { o ->
                 options = o
+                // Shows up in your YouTube history too when you're signed in.
+                if (container.youtubeAccount.signedIn.value) launch { runCatching { container.youtubeAccount.reportWatch(videoId) } }
                 container.videoLibrary.recordWatch(
                     VideoItem(o.videoId, o.title, o.uploader, o.channelUrl, o.thumbnailUrl, o.durationSec, o.viewCount, o.uploaded, o.channelAvatar, o.isLive),
                     o.related,
