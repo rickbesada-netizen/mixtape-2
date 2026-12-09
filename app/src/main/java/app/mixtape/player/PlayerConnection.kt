@@ -129,9 +129,9 @@ class PlayerConnection(
     }
 
     /** Plays the list from the song you were on last time, at the spot you stopped. */
-    fun continueFrom(tracks: List<Track>): Boolean {
+    fun continueFrom(tracks: List<Track>, playlistId: Long? = null): Boolean {
         val (index, at) = resume.lastIn(tracks.map { it.key }) ?: return false
-        playTracks(tracks, index, startPositionMs = at.positionMs)
+        playTracks(tracks, index, startPositionMs = at.positionMs, playlistId = playlistId)
         return true
     }
 
@@ -272,7 +272,7 @@ class PlayerConnection(
                 val cc = controller ?: return@launch
                 val before = cc.mediaItemCount
                 val ended = cc.playbackState == Player.STATE_ENDED
-                cc.addMediaItems(more.map(PlaybackService::controllerItem))
+                cc.addMediaItems(more.map { PlaybackService.controllerItem(it) })
                 if (ended && before > 0) {
                     cc.seekTo(before, 0)
                     cc.prepare()
@@ -322,14 +322,21 @@ class PlayerConnection(
         refresh()
     }
 
-    fun playTracks(tracks: List<Track>, startIndex: Int = 0, shuffle: Boolean = false, startPositionMs: Long = 0) {
+    fun playTracks(
+        tracks: List<Track>,
+        startIndex: Int = 0,
+        shuffle: Boolean = false,
+        startPositionMs: Long = 0,
+        /** Set when playing from one of your playlists, so it counts towards your top playlists. */
+        playlistId: Long? = null,
+    ) {
         if (tracks.isEmpty()) return
         radioJob?.cancel()
         radioSeedKey = null
         radioKeys.clear()
         withController { c ->
             c.shuffleModeEnabled = shuffle
-            c.setMediaItems(tracks.map(PlaybackService::controllerItem), startIndex.coerceIn(tracks.indices), startPositionMs.coerceAtLeast(0))
+            c.setMediaItems(tracks.map { PlaybackService.controllerItem(it, playlistId) }, startIndex.coerceIn(tracks.indices), startPositionMs.coerceAtLeast(0))
             c.prepare()
             c.play()
         }

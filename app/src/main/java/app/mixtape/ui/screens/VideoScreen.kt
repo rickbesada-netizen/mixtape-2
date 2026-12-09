@@ -167,14 +167,31 @@ internal fun buildSource(container: AppContainer, choice: VideoChoice?, offline:
         return HlsMediaSource.Factory(DefaultHttpDataSource.Factory()).createMediaSource(MediaItem.fromUri(hls))
     }
     val c = choice ?: throw IllegalStateException("No video stream")
-    val factory = DataSource.Factory {
-        MixtapeDataSource(container.resolver, container.http, container.crypto.dataKey) { 0L }
-    }
-    val pf = ProgressiveMediaSource.Factory(factory)
+    // Played and preloaded bytes are kept, so starting, seeking back and rewatching are instant.
+    val pf = ProgressiveMediaSource.Factory(app.mixtape.player.VideoCache.factory(videoUpstream(container)))
+        // Check more often whether to keep loading, so the buffer refills sooner.
+        .setContinueLoadingCheckIntervalBytes(256 * 1024)
     val video = pf.createMediaSource(MediaItem.fromUri(c.videoUrl))
     val audio = c.audioUrl
     return if (c.muxed || audio == null) video
     else MergingMediaSource(video, pf.createMediaSource(MediaItem.fromUri(audio)))
+}
+
+/** Where video bytes come from when they aren't cached yet. */
+internal fun videoUpstream(container: AppContainer): DataSource.Factory = DataSource.Factory {
+    MixtapeDataSource(container.resolver, container.http, container.crypto.dataKey) { 0L }
+}
+
+/**
+ * Get a video ready to start instantly: load its details and fetch its first few seconds into the
+ * cache. Used for whatever plays next.
+ */
+internal suspend fun preloadVideo(container: AppContainer, videoId: String, maxHeight: Int) {
+    if (container.downloads.completedFile(Track.keyOf(SourceType.YOUTUBE_VIDEO, videoId)) != null) return
+    val o = runCatching { YouTubeVideo.options(videoId) }.getOrNull() ?: return
+    if (o.isLive || o.choices.isEmpty()) return
+    val c = o.pick(maxHeight)
+    app.mixtape.player.VideoCache.preload(videoUpstream(container), c.videoUrl, if (c.muxed) null else c.audioUrl)
 }
 
 /** The panels that slide up under the video, like YouTube's. */
@@ -273,9 +290,12 @@ fun VideoScreen(
     var loop by remember { mutableStateOf(false) }
 
     val player = remember {
-        // Start playing after a second of video instead of 2.5, like YouTube.
+        // Start as soon as there's a moment of video (like YouTube), then keep a long buffer ahead
+        // so it doesn't stop to load again; keep the last 30 seconds so jumping back is instant.
         val load = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 1_000, 2_000)
+            .setBufferDurationsMs(30_000, 120_000, 500, 1_500)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .setBackBuffer(30_000, true)
             .build()
         ExoPlayer.Builder(context).setLoadControl(load).build()
     }
@@ -413,11 +433,11 @@ fun VideoScreen(
                 }
             }
             .onFailure { if (offlineFile == null) error = it.message ?: "Couldn't load video" }
-        // Get the next video ready so it starts quickly.
+        // Get the next video ready so it starts instantly: its details and its first seconds.
         launch {
-            delay(4_000)
+            delay(3_000)
             (VideoQueue.after(videoId).firstOrNull() ?: options?.related?.firstOrNull { !it.isShort })
-                ?.let { YouTubeVideo.prefetch(it.id) }
+                ?.let { preloadVideo(container, it.id, maxHeight) }
         }
         // Load the first comments straight away for the comments card, like YouTube.
         launch {

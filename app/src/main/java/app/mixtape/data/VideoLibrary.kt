@@ -35,7 +35,12 @@ data class WatchEntry(
  * Your YouTube side: watch history with resume positions, and Watch later. History is kept on the
  * phone (and in backups); Watch later is a normal Mixtape playlist, so it syncs to your account.
  */
-class VideoLibrary(context: Context, private val library: LibraryRepository) {
+class VideoLibrary(
+    context: Context,
+    private val library: LibraryRepository,
+    /** Every watch, for your video charts (top videos / channels by day, week, month...). */
+    private val plays: app.mixtape.data.db.VideoPlayDao? = null,
+) {
     private val file = File(context.filesDir, "video_history.json")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _history = MutableStateFlow<List<WatchEntry>>(emptyList())
@@ -57,6 +62,30 @@ class VideoLibrary(context: Context, private val library: LibraryRepository) {
             related = related.take(12).ifEmpty { prev?.related.orEmpty() },
         )
         update { list -> listOf(entry) + list.filter { it.video.id != video.id } }
+        logPlay(video)
+    }
+
+    private fun logPlay(video: VideoItem) {
+        val dao = plays ?: return
+        scope.launch {
+            runCatching {
+                val now = System.currentTimeMillis()
+                // Reopening the same video within a few minutes is still the same watch.
+                val last = dao.lastWatched(video.id)
+                if (last != null && now - last < 10 * 60_000L) return@runCatching
+                dao.insert(
+                    app.mixtape.data.db.VideoPlayEntity(
+                        videoId = video.id,
+                        title = video.title,
+                        channel = video.channel,
+                        channelUrl = video.channelUrl,
+                        thumbnailUrl = video.thumbnail,
+                        durationSec = video.durationSec,
+                        watchedAt = now,
+                    )
+                )
+            }
+        }
     }
 
     fun saveProgress(videoId: String, positionMs: Long, durationMs: Long) {

@@ -144,8 +144,11 @@ class LibraryRepository(private val db: AppDatabase) {
         return id
     }
 
-    suspend fun recordPlay(key: String) {
-        if (tracks.get(key) != null) history.insert(HistoryEntity(trackKey = key))
+    suspend fun recordPlay(key: String, playlistId: Long? = null) {
+        if (tracks.get(key) == null) return
+        // Only count the playlist if it still exists (it may have been deleted since).
+        val fromPlaylist = playlistId?.takeIf { it > 0 && playlists.get(it) != null }
+        history.insert(HistoryEntity(trackKey = key, playlistId = fromPlaylist))
     }
 
     fun recent(): Flow<List<Track>> = history.recent().map { l -> l.map { it.toTrack() } }

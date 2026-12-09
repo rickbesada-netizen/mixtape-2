@@ -65,7 +65,8 @@ val LocalContainer = compositionLocalOf<AppContainer> { error("No AppContainer")
 
 /** Everything a track row can do; implemented once in MixtapeAppUi. */
 interface TrackActions {
-    fun play(list: List<Track>, index: Int)
+    /** [playlistId]: which of your playlists this was played from (counts towards your top playlists). */
+    fun play(list: List<Track>, index: Int, playlistId: Long? = null)
     fun playNext(track: Track)
     fun addToQueue(track: Track)
     fun toggleLike(track: Track, liked: Boolean)
@@ -120,6 +121,14 @@ private fun Track.sourceColor(): androidx.compose.ui.graphics.Color = when (sour
 }
 
 val LocalTrackActions = compositionLocalOf<TrackActions> { error("No TrackActions") }
+
+/** The same actions, but anything played counts as played from playlist [fromId]. */
+fun TrackActions.fromPlaylist(fromId: Long): TrackActions {
+    val base = this
+    return object : TrackActions by base {
+        override fun play(list: List<Track>, index: Int, playlistId: Long?) = base.play(list, index, playlistId ?: fromId)
+    }
+}
 
 @Composable
 fun Artwork(url: String?, size: Int, modifier: Modifier = Modifier) {

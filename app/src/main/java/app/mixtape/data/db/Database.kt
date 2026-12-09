@@ -145,11 +145,26 @@ data class MatchEntity(
     val manual: Boolean,
 )
 
-@Entity(tableName = "history", indices = [Index("trackKey")])
+@Entity(tableName = "history", indices = [Index("trackKey"), Index("playedAt")])
 data class HistoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val trackKey: String,
     val playedAt: Long = System.currentTimeMillis(),
+    /** The playlist the song was played from (null = search, home, radio...). For "top playlists". */
+    val playlistId: Long? = null,
+)
+
+/** One time you opened a video (every watch counts), for your video charts. */
+@Entity(tableName = "video_plays", indices = [Index("watchedAt"), Index("videoId")])
+data class VideoPlayEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val videoId: String,
+    val title: String,
+    val channel: String,
+    val channelUrl: String?,
+    val thumbnailUrl: String?,
+    val durationSec: Long,
+    val watchedAt: Long = System.currentTimeMillis(),
 )
 
 @Dao
@@ -392,6 +407,119 @@ interface HistoryDao {
 
     @Query("DELETE FROM history")
     suspend fun clear()
+
+    // ------------------------------------------------------------------ charts (your top stuff)
+
+    /** Artists you played most between [from] and [to]. */
+    @Query(
+        "SELECT COALESCE(t.customArtist, t.artist) AS name, COUNT(*) AS plays, " +
+            "COUNT(DISTINCT h.trackKey) AS songs, MAX(t.artworkUrl) AS artworkUrl, " +
+            "SUM(t.durationSec) AS seconds " +
+            "FROM history h INNER JOIN tracks t ON t.trackKey = h.trackKey " +
+            "WHERE h.playedAt >= :from AND h.playedAt < :to AND t.source != 'ytv' AND COALESCE(t.customArtist, t.artist) != '' " +
+            "GROUP BY COALESCE(t.customArtist, t.artist) COLLATE NOCASE ORDER BY plays DESC LIMIT :limit"
+    )
+    suspend fun topArtists(from: Long, to: Long, limit: Int): List<ArtistPlays>
+
+    /** Playlists you played songs from most between [from] and [to]. */
+    @Query(
+        "SELECT p.*, COUNT(*) AS plays, COUNT(DISTINCT h.trackKey) AS songs, " +
+            "COALESCE(SUM(t.durationSec), 0) AS seconds FROM history h " +
+            "INNER JOIN playlists p ON p.id = h.playlistId LEFT JOIN tracks t ON t.trackKey = h.trackKey " +
+            "WHERE h.playedAt >= :from AND h.playedAt < :to GROUP BY p.id ORDER BY plays DESC LIMIT :limit"
+    )
+    suspend fun topPlaylists(from: Long, to: Long, limit: Int): List<PlaylistPlays>
+
+    /** Totals for a period: plays, different songs, different artists, seconds listened. */
+    @Query(
+        "SELECT COUNT(*) AS plays, COUNT(DISTINCT h.trackKey) AS songs, " +
+            "COUNT(DISTINCT COALESCE(t.customArtist, t.artist)) AS artists, " +
+            "COALESCE(SUM(t.durationSec), 0) AS seconds FROM history h " +
+            "INNER JOIN tracks t ON t.trackKey = h.trackKey " +
+            "WHERE h.playedAt >= :from AND h.playedAt < :to AND t.source != 'ytv'"
+    )
+    suspend fun totals(from: Long, to: Long): ListenTotals
+
+    /** Every play time in a period (for the "when you listen" chart). */
+    @Query("SELECT playedAt FROM history WHERE playedAt >= :from AND playedAt < :to")
+    suspend fun playTimes(from: Long, to: Long): List<Long>
+
+    /** When your first play was (to know how far back "all time" goes). */
+    @Query("SELECT MIN(playedAt) FROM history")
+    suspend fun firstPlay(): Long?
+
+    /** Re-run the charts whenever something new is played. */
+    @Query("SELECT COUNT(*) FROM history")
+    fun countFlow(): Flow<Int>
+}
+
+data class ArtistPlays(val name: String, val plays: Int, val songs: Int, val artworkUrl: String?, val seconds: Long)
+
+data class PlaylistPlays(
+    @Embedded val playlist: PlaylistEntity,
+    val plays: Int,
+    val songs: Int,
+    val seconds: Long,
+)
+
+data class ListenTotals(val plays: Int, val songs: Int, val artists: Int, val seconds: Long)
+
+data class VideoCount(
+    val videoId: String,
+    val title: String,
+    val channel: String,
+    val channelUrl: String?,
+    val thumbnailUrl: String?,
+    val durationSec: Long,
+    val plays: Int,
+)
+
+data class ChannelCount(val channel: String, val channelUrl: String?, val thumbnailUrl: String?, val plays: Int, val videos: Int)
+
+data class WatchTotals(val plays: Int, val videos: Int, val channels: Int, val seconds: Long)
+
+@Dao
+interface VideoPlayDao {
+    @Insert
+    suspend fun insert(v: VideoPlayEntity)
+
+    /** Don't count a video twice if it's reopened within a few minutes (e.g. coming back from the corner). */
+    @Query("SELECT MAX(watchedAt) FROM video_plays WHERE videoId = :videoId")
+    suspend fun lastWatched(videoId: String): Long?
+
+    @Query(
+        "SELECT videoId, MAX(title) AS title, MAX(channel) AS channel, MAX(channelUrl) AS channelUrl, " +
+            "MAX(thumbnailUrl) AS thumbnailUrl, MAX(durationSec) AS durationSec, COUNT(*) AS plays " +
+            "FROM video_plays WHERE watchedAt >= :from AND watchedAt < :to " +
+            "GROUP BY videoId ORDER BY plays DESC, MAX(watchedAt) DESC LIMIT :limit"
+    )
+    suspend fun topVideos(from: Long, to: Long, limit: Int): List<VideoCount>
+
+    @Query(
+        "SELECT channel, MAX(channelUrl) AS channelUrl, MAX(thumbnailUrl) AS thumbnailUrl, COUNT(*) AS plays, " +
+            "COUNT(DISTINCT videoId) AS videos FROM video_plays " +
+            "WHERE watchedAt >= :from AND watchedAt < :to AND channel != '' " +
+            "GROUP BY channel COLLATE NOCASE ORDER BY plays DESC LIMIT :limit"
+    )
+    suspend fun topChannels(from: Long, to: Long, limit: Int): List<ChannelCount>
+
+    @Query(
+        "SELECT COUNT(*) AS plays, COUNT(DISTINCT videoId) AS videos, COUNT(DISTINCT channel) AS channels, " +
+            "COALESCE(SUM(durationSec), 0) AS seconds FROM video_plays WHERE watchedAt >= :from AND watchedAt < :to"
+    )
+    suspend fun totals(from: Long, to: Long): WatchTotals
+
+    @Query("SELECT watchedAt FROM video_plays WHERE watchedAt >= :from AND watchedAt < :to")
+    suspend fun watchTimes(from: Long, to: Long): List<Long>
+
+    @Query("SELECT COUNT(*) FROM video_plays")
+    fun countFlow(): Flow<Int>
+
+    @Query("SELECT MIN(watchedAt) FROM video_plays")
+    suspend fun firstWatch(): Long?
+
+    @Query("DELETE FROM video_plays")
+    suspend fun clear()
 }
 
 /** A YouTube channel you follow. [channelId] is the UC... id. Deleted rows stay as tombstones for sync. */
@@ -460,9 +588,9 @@ interface CensorDao {
     entities = [
         TrackEntity::class, PlaylistEntity::class, PlaylistTrackEntity::class,
         DownloadEntity::class, MatchEntity::class, HistoryEntity::class,
-        SubscriptionEntity::class, CensorEntity::class,
+        SubscriptionEntity::class, CensorEntity::class, VideoPlayEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -473,6 +601,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun history(): HistoryDao
     abstract fun subscriptions(): SubscriptionDao
     abstract fun censor(): CensorDao
+    abstract fun videoPlays(): VideoPlayDao
 
     companion object {
         /** v2: playlists get a cloud sync id and an updated-at time. Keeps everyone's library. */
@@ -511,9 +640,24 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v6: which playlist a song was played from, and a log of every video you watch (for your charts). */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE history ADD COLUMN playlistId INTEGER")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_history_playedAt` ON `history` (`playedAt`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `video_plays` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`videoId` TEXT NOT NULL, `title` TEXT NOT NULL, `channel` TEXT NOT NULL, `channelUrl` TEXT, " +
+                        "`thumbnailUrl` TEXT, `durationSec` INTEGER NOT NULL, `watchedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_video_plays_watchedAt` ON `video_plays` (`watchedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_video_plays_videoId` ON `video_plays` (`videoId`)")
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "mixtape.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
     }
