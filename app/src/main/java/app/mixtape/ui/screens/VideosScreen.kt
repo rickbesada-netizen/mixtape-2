@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PlayArrow
@@ -123,6 +124,7 @@ fun VideosScreen(
     openMusic: () -> Unit = {},
     openDownloads: () -> Unit = {},
     openSettings: () -> Unit = {},
+    openCharts: () -> Unit = {},
 ) {
     var section by rememberSaveable { mutableStateOf(Section.HOME) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -140,7 +142,7 @@ fun VideosScreen(
                     when (section) {
                         Section.HOME -> HomeSection(openVideo, openChannel, openSubscriptions, openShorts)
                         Section.SUBSCRIPTIONS -> SubscriptionsSection(openVideo, openChannel, openSubscriptions)
-                        Section.YOU -> YouSection(openVideo, openChannel, openSubscriptions, openDownloads, openSettings)
+                        Section.YOU -> YouSection(openVideo, openChannel, openSubscriptions, openDownloads, openSettings, openCharts)
                     }
                 }
             }
@@ -507,6 +509,7 @@ private fun YouSection(
     openSubscriptions: () -> Unit,
     openDownloads: () -> Unit,
     openSettings: () -> Unit,
+    openCharts: () -> Unit,
 ) {
     val container = LocalContainer.current
     val scope = rememberCoroutineScope()
@@ -703,6 +706,10 @@ private fun YouSection(
                 history.firstOrNull()?.video?.thumbnail,
             ) { if (ytSignedIn) remote = "FEhistory" else open = YouList.HISTORY }
             LibraryRow(Icons.Filled.Download, "Downloads", "Videos and songs on this phone", null, openDownloads)
+            LibraryRow(
+                Icons.Filled.Leaderboard, "Your charts", "Top videos and channels by day, week, month, quarter, year",
+                null, openCharts,
+            )
 
             Spacer(Modifier.height(24.dp))
         }

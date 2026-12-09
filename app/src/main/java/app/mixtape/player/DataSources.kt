@@ -181,67 +181,138 @@ class MixtapeDataSource(
     }
 }
 
-/** Progressive googlevideo requests: POST + &rn= + client user agent, honouring byte ranges. */
+/**
+ * Progressive googlevideo requests: POST + &rn= + client user agent, honouring byte ranges.
+ *
+ * Reads in byte-range chunks instead of one open-ended request: YouTube slows down (throttles)
+ * long single downloads, which is what made videos sit buffering. The first chunk is small so the
+ * picture starts straight away; later chunks grow up to [MAX_CHUNK]. The connection is reused, so
+ * the extra requests cost almost nothing.
+ */
 class YoutubeDataSource(private val http: OkHttpClient) : BaseDataSource(true) {
     private var response: Response? = null
     private var input: InputStream? = null
     private var uri: Uri? = null
+    private var url: String = ""
     private var bytesRemaining = C.LENGTH_UNSET.toLong()
     private var opened = false
 
+    /** Next byte (absolute) to read. */
+    private var position = 0L
+
+    /** Where this read ends (exclusive, absolute), once known. */
+    private var end = UNKNOWN
+
+    /** Where the current chunk's response ends (exclusive, absolute), or UNKNOWN for a whole-file reply. */
+    private var chunkEnd = UNKNOWN
+    private var chunkSize = FIRST_CHUNK
+
+    /** The server sent the whole file instead of a range: just read it to the end. */
+    private var wholeFile = false
+
     override fun open(dataSpec: DataSpec): Long {
         uri = dataSpec.uri
+        url = dataSpec.uri.toString()
         transferInitializing(dataSpec)
-        val end = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.position + dataSpec.length - 1 else null
-        val r = http.executeChecked(YoutubeStreamHttp.build(dataSpec.uri.toString(), dataSpec.position, end))
-        response = r
-        val body = r.body ?: throw IOException("Empty YouTube response")
-        val stream = body.byteStream()
-        input = stream
-
-        var skip = if (r.code == 200 && dataSpec.position > 0) dataSpec.position else 0L
-        val contentLength = body.contentLength()
-        bytesRemaining = when {
-            dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
-            contentLength >= 0 -> contentLength - skip
-            else -> C.LENGTH_UNSET.toLong()
-        }
-        while (skip > 0) {
-            val s = stream.skip(skip)
-            if (s <= 0) throw IOException("Could not seek in stream")
-            skip -= s
-        }
+        position = dataSpec.position
+        end = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.position + dataSpec.length else UNKNOWN
+        chunkSize = FIRST_CHUNK
+        wholeFile = false
+        openChunk()
+        bytesRemaining = if (end != UNKNOWN) end - dataSpec.position else C.LENGTH_UNSET.toLong()
         opened = true
         transferStarted(dataSpec)
         return bytesRemaining
     }
 
+    /** Requests the next range, starting at [position]. */
+    private fun openChunk() {
+        closeResponse()
+        var last = position + chunkSize - 1
+        if (end != UNKNOWN) last = minOf(last, end - 1)
+        val r = http.executeChecked(YoutubeStreamHttp.build(url, position, last))
+        response = r
+        val body = r.body ?: throw IOException("Empty YouTube response")
+        val stream = body.byteStream()
+        input = stream
+        chunkSize = minOf(chunkSize * 2, MAX_CHUNK)
+
+        if (r.code == 206) {
+            // "bytes 0-524287/12345678"
+            val range = r.header("Content-Range").orEmpty()
+            val total = range.substringAfter('/', "").trim().toLongOrNull()
+            val replyLast = range.substringAfter(' ', "").substringAfter('-', "").substringBefore('/').trim().toLongOrNull()
+            if (end == UNKNOWN && total != null && total > 0) end = total
+            chunkEnd = (replyLast ?: last) + 1
+        } else {
+            // Range ignored: the body is the whole file from byte 0.
+            wholeFile = true
+            chunkEnd = UNKNOWN
+            val length = body.contentLength()
+            if (end == UNKNOWN && length > 0) end = length
+            var skip = position
+            while (skip > 0) {
+                val s = stream.skip(skip)
+                if (s <= 0) throw IOException("Could not seek in stream")
+                skip -= s
+            }
+        }
+    }
+
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
-        val toRead = if (bytesRemaining == C.LENGTH_UNSET.toLong()) length
-        else minOf(length.toLong(), bytesRemaining).toInt()
-        val n = input?.read(buffer, offset, toRead) ?: return C.RESULT_END_OF_INPUT
-        if (n == -1) return C.RESULT_END_OF_INPUT
-        if (bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= n
-        bytesTransferred(n)
-        return n
+        if (end != UNKNOWN && position >= end) return C.RESULT_END_OF_INPUT
+        var retried = false
+        while (true) {
+            if (!wholeFile && chunkEnd != UNKNOWN && position >= chunkEnd) openChunk()
+            var toRead = length.toLong()
+            if (bytesRemaining != C.LENGTH_UNSET.toLong()) toRead = minOf(toRead, bytesRemaining)
+            if (!wholeFile && chunkEnd != UNKNOWN) toRead = minOf(toRead, chunkEnd - position)
+            val n = input?.read(buffer, offset, toRead.toInt()) ?: return C.RESULT_END_OF_INPUT
+            if (n == -1) {
+                if (wholeFile || end == UNKNOWN || position >= end) return C.RESULT_END_OF_INPUT
+                // The chunk ended early (dropped connection): carry on from here once.
+                if (retried) throw IOException("YouTube stream ended early")
+                retried = true
+                openChunk()
+                continue
+            }
+            position += n
+            if (bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= n
+            bytesTransferred(n)
+            return n
+        }
     }
 
     override fun getUri(): Uri? = uri
 
+    private fun closeResponse() {
+        runCatching { input?.close() }
+        runCatching { response?.close() }
+        input = null
+        response = null
+    }
+
     override fun close() {
         try {
-            input?.close()
-            response?.close()
+            closeResponse()
         } finally {
-            input = null
-            response = null
             if (opened) {
                 opened = false
                 transferEnded()
             }
         }
+    }
+
+    private companion object {
+        const val UNKNOWN = -1L
+
+        /** Small first request so playback can start right away. */
+        const val FIRST_CHUNK = 512L * 1024
+
+        /** YouTube serves up to ~10 MB per request at full speed. */
+        const val MAX_CHUNK = 8L * 1024 * 1024
     }
 }
 

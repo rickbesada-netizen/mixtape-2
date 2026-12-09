@@ -142,6 +142,12 @@ fun ShortsScreen(onBack: () -> Unit, openVideo: (String) -> Unit, openChannel: (
         player.clearMediaItems()
         // Get the next two ready while this one plays, so swiping is instant.
         shorts.drop(page + 1).take(2).forEach { YouTubeVideo.prefetch(it.id) }
+        // ...and their first seconds too, once this one has started.
+        val upcoming = shorts.drop(page + 1).take(2)
+        scope.launch {
+            kotlinx.coroutines.delay(1_500)
+            upcoming.forEach { preloadVideo(container, it.id, 720) }
+        }
         runCatching { YouTubeVideo.options(v.id) }
             .onSuccess { o ->
                 // Shorts are small; 720p is plenty and starts fast.

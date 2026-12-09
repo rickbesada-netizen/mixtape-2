@@ -79,6 +79,8 @@ class MixtapeApp : Application(), coil.ImageLoaderFactory {
 
 /** Manual dependency container: one instance of each service for the whole process. */
 class AppContainer(context: Context) {
+    init { app.mixtape.player.VideoCache.init(context) }
+
     val http: OkHttpClient = buildHttpClient()
     val db: AppDatabase = AppDatabase.build(context)
     val settings = Settings(context)
@@ -104,7 +106,10 @@ class AppContainer(context: Context) {
     val youtubeWatch = app.mixtape.source.YouTubeWatch(http)
 
     /** Watch history (with resume positions) and Watch later. */
-    val videoLibrary = app.mixtape.data.VideoLibrary(context, library)
+    val videoLibrary = app.mixtape.data.VideoLibrary(context, library, db.videoPlays())
+
+    /** Your top songs, artists, playlists, videos and channels by day / week / month / quarter / year. */
+    val charts = app.mixtape.data.ChartsRepository(db)
 
     /** Recent searches for each search box. */
     val searchHistory = app.mixtape.data.SearchHistory(context)

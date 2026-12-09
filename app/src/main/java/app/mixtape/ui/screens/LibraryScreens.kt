@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -73,6 +74,7 @@ import app.mixtape.ui.components.Artwork
 import app.mixtape.ui.components.EmptyState
 import app.mixtape.ui.components.LocalContainer
 import app.mixtape.ui.components.LocalTrackActions
+import app.mixtape.ui.components.fromPlaylist
 import app.mixtape.ui.components.SectionTitle
 import app.mixtape.ui.components.TrackList
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +87,7 @@ fun LibraryScreen(
     openLiked: () -> Unit,
     openRecent: () -> Unit,
     openSpotify: () -> Unit,
+    openCharts: () -> Unit = {},
 ) {
     val container = LocalContainer.current
     val context = LocalContext.current
@@ -137,6 +140,14 @@ fun LibraryScreen(
                 headlineContent = { Text("Recently played") },
                 leadingContent = { Icon(Icons.Filled.History, null) },
                 modifier = Modifier.clickable(onClick = openRecent),
+            )
+        }
+        item {
+            ListItem(
+                headlineContent = { Text("Your charts") },
+                supportingContent = { Text("Top songs, artists, playlists and videos by day, week, month, quarter, year") },
+                leadingContent = { Icon(Icons.Filled.Leaderboard, null, tint = MaterialTheme.colorScheme.primary) },
+                modifier = Modifier.clickable(onClick = openCharts),
             )
         }
         item {
@@ -235,6 +246,16 @@ fun LibraryScreen(
 
 @Composable
 fun PlaylistScreen(playlistId: Long, onBack: () -> Unit, startDownloadedOnly: Boolean = false) {
+    // Songs played from here count towards this playlist in your charts.
+    val outer = LocalTrackActions.current
+    val here = remember(outer, playlistId) { outer.fromPlaylist(playlistId) }
+    androidx.compose.runtime.CompositionLocalProvider(LocalTrackActions provides here) {
+        PlaylistScreenContent(playlistId, onBack, startDownloadedOnly)
+    }
+}
+
+@Composable
+private fun PlaylistScreenContent(playlistId: Long, onBack: () -> Unit, startDownloadedOnly: Boolean) {
     val container = LocalContainer.current
     val actions = LocalTrackActions.current
     val context = LocalContext.current
@@ -338,7 +359,7 @@ fun PlaylistScreen(playlistId: Long, onBack: () -> Unit, startDownloadedOnly: Bo
                             val (i, at) = lastSpot
                             Button(onClick = {
                                 scope.launch { container.library.saveTracks(shown) }
-                                container.player.continueFrom(shown)
+                                container.player.continueFrom(shown, playlistId)
                             }) {
                                 Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
                                 Text("Continue: ${shown[i].title.take(22)} (${formatClock(at.positionMs)})", maxLines = 1)
@@ -365,7 +386,7 @@ fun PlaylistScreen(playlistId: Long, onBack: () -> Unit, startDownloadedOnly: Bo
                             leadingIcon = { Icon(if (remembering) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, null, Modifier.size(18.dp)) },
                         )
                         FilledTonalButton(onClick = {
-                            container.player.playTracks(shown, (shown.indices).random(), shuffle = true)
+                            container.player.playTracks(shown, (shown.indices).random(), shuffle = true, playlistId = playlistId)
                         }) {
                             Icon(Icons.Filled.Shuffle, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Shuffle")
                         }

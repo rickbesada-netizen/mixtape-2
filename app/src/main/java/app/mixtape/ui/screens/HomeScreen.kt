@@ -2,6 +2,7 @@ package app.mixtape.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
@@ -97,7 +99,7 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
 }
 
 @Composable
-fun HomeScreen(openPlaylist: (Long) -> Unit, openSubscriptions: () -> Unit, openBrowse: () -> Unit) {
+fun HomeScreen(openPlaylist: (Long) -> Unit, openSubscriptions: () -> Unit, openBrowse: () -> Unit, openCharts: () -> Unit = {}) {
     val container = LocalContainer.current
     val actions = LocalTrackActions.current
     val vm = containerViewModel { HomeViewModel(it) }
@@ -140,6 +142,11 @@ fun HomeScreen(openPlaylist: (Long) -> Unit, openSubscriptions: () -> Unit, open
                     onClick = openBrowse,
                     label = { Text("Browse playlists") },
                     leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
+                )
+                androidx.compose.material3.AssistChip(
+                    onClick = openCharts,
+                    label = { Text("Your charts") },
+                    leadingIcon = { Icon(androidx.compose.material.icons.Icons.Filled.Leaderboard, null, Modifier.size(18.dp)) },
                 )
                 androidx.compose.material3.AssistChip(
                     onClick = openSubscriptions,

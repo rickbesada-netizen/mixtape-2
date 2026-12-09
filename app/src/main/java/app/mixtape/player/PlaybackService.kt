@@ -66,7 +66,14 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
+        // Songs start after under a second of sound instead of 2.5 seconds.
+        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(30_000, 90_000, 750, 2_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
         val player = ExoPlayer.Builder(this, renderers)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory))
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -85,7 +92,8 @@ class PlaybackService : MediaSessionService() {
         val historyListener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val key = mediaItem?.mediaId ?: return
-                scope.launch(Dispatchers.IO) { container.library.recordPlay(key) }
+                val playlistId = mediaItem.mediaMetadata.extras?.getLong(EXTRA_PLAYLIST_ID, 0L)?.takeIf { it > 0 }
+                scope.launch(Dispatchers.IO) { container.library.recordPlay(key, playlistId) }
             }
         }
         player.addListener(historyListener)
@@ -229,6 +237,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        /** Which of your playlists a queue item was started from (for "top playlists"). */
+        const val EXTRA_PLAYLIST_ID = "playlistId"
+
         fun buildPlayableItem(key: String, metadata: MediaMetadata, offline: Boolean): MediaItem {
             val isSoundCloud = SourceType.fromKey(key) == SourceType.SOUNDCLOUD
             val useHls = isSoundCloud && !offline
@@ -241,8 +252,11 @@ class PlaybackService : MediaSessionService() {
         }
 
         /** What the UI sends to the session. */
-        fun controllerItem(track: Track): MediaItem {
-            val extras = Bundle().apply { putString("source", track.source.label) }
+        fun controllerItem(track: Track, playlistId: Long? = null): MediaItem {
+            val extras = Bundle().apply {
+                putString("source", track.source.label)
+                if (playlistId != null && playlistId > 0) putLong(EXTRA_PLAYLIST_ID, playlistId)
+            }
             val shown = track.display()
             val meta = MediaMetadata.Builder()
                 .setTitle(shown.title)

@@ -124,10 +124,10 @@ fun MixtapeAppUi(container: AppContainer) {
 
     val actions = remember {
         object : TrackActions {
-            override fun play(list: List<Track>, index: Int) {
+            override fun play(list: List<Track>, index: Int, playlistId: Long?) {
                 // Tracks must exist in the library so history, likes and Spotify matching work.
                 scope.launch { container.library.saveTracks(list) }
-                container.player.playTracks(list, index)
+                container.player.playTracks(list, index, playlistId = playlistId)
             }
             override fun playNext(track: Track) {
                 scope.launch { container.library.saveTracks(listOf(track)) }
@@ -297,6 +297,7 @@ fun MixtapeAppUi(container: AppContainer) {
                         openPlaylist = { nav.navigate("playlist/$it") },
                         openSubscriptions = { nav.navigate("subs") },
                         openBrowse = { nav.navigate("browse") },
+                        openCharts = { nav.navigate("charts") },
                     )
                 }
                 composable("videos") {
@@ -308,6 +309,7 @@ fun MixtapeAppUi(container: AppContainer) {
                         openMusic = { switchTab("home") },
                         openDownloads = { switchTab("downloads") },
                         openSettings = { switchTab("settings") },
+                        openCharts = { nav.navigate("charts/videos") },
                     )
                 }
                 composable("shorts") {
@@ -354,6 +356,24 @@ fun MixtapeAppUi(container: AppContainer) {
                         openLiked = { nav.navigate("smart/liked") },
                         openRecent = { nav.navigate("smart/recent") },
                         openSpotify = { nav.navigate("spotify") },
+                        openCharts = { nav.navigate("charts") },
+                    )
+                }
+                composable("charts") {
+                    app.mixtape.ui.screens.ChartsScreen(
+                        onBack = { nav.popBackStack() },
+                        openPlaylist = { nav.navigate("playlist/$it") },
+                        openVideo = { VideoSession.open(it) },
+                        openChannel = { nav.navigate("channel/$it") },
+                    )
+                }
+                composable("charts/videos") {
+                    app.mixtape.ui.screens.ChartsScreen(
+                        onBack = { nav.popBackStack() },
+                        openPlaylist = { nav.navigate("playlist/$it") },
+                        openVideo = { VideoSession.open(it) },
+                        openChannel = { nav.navigate("channel/$it") },
+                        startOnVideos = true,
                     )
                 }
                 composable("downloads") {
