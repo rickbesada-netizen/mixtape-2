@@ -53,10 +53,17 @@ class LinkResolver(
         fun extractUrl(text: String): String? =
             URL_REGEX.find(text.trim())?.value?.trimEnd(')', '.', ',', '!', '?', ']')
 
+        private val SUPPORTED_HOST = Regex(
+            "(^|\\.)(youtube\\.com|youtu\\.be|youtube-nocookie\\.com|soundcloud\\.com|spotify\\.com|spotify\\.link|spotify\\.app\\.link|deezer\\.com|deezer\\.page\\.link)$"
+        )
+
         fun looksLikeLink(text: String): Boolean {
             val t = text.trim()
-            return t.startsWith("http://") || t.startsWith("https://") ||
-                Regex("^(www\\.|m\\.|music\\.)?(youtube\\.com|youtu\\.be|soundcloud\\.com|open\\.spotify\\.com|on\\.soundcloud\\.com|spotify\\.link|deezer\\.com|link\\.deezer\\.com|deezer\\.page\\.link)/").containsMatchIn(t)
+            if (t.startsWith("http://") || t.startsWith("https://")) return true
+            if (Regex("^(www\\.|m\\.|music\\.)?(youtube\\.com|youtu\\.be|soundcloud\\.com|open\\.spotify\\.com|on\\.soundcloud\\.com|spotify\\.link|deezer\\.com|link\\.deezer\\.com|deezer\\.page\\.link)/").containsMatchIn(t)) return true
+            // Shared text like "Listen to Related tracks: ... on #SoundCloud https://soundcloud.com/..."
+            val host = extractUrl(t)?.toHttpUrlOrNull()?.host ?: return false
+            return SUPPORTED_HOST.containsMatchIn(host)
         }
     }
 
@@ -75,7 +82,7 @@ class LinkResolver(
         return when {
             host.endsWith("spotify.com") -> resolveSpotify(url)
             host.endsWith("deezer.com") -> resolveDeezer(url)
-            host.endsWith("soundcloud.com") -> resolveNewPipe(ServiceList.SoundCloud, url)
+            host.endsWith("soundcloud.com") -> resolveSoundCloud(url)
             host.endsWith("youtube.com") || host == "youtu.be" || host.endsWith("youtube-nocookie.com") ->
                 resolveNewPipe(ServiceList.YouTube, normalizeYoutube(url))
             else -> throw IOException("Links from $host aren't supported. Try YouTube, SoundCloud or Spotify.")
@@ -128,6 +135,94 @@ class LinkResolver(
             StreamingService.LinkType.CHANNEL -> throw IOException("Channel links aren't supported yet. Paste a song or playlist link.")
             else -> throw IOException("Couldn't read that link")
         }
+    }
+
+    // ---------------------------------------------------------------- SoundCloud
+
+    /**
+     * SoundCloud links. Share links carry tracking bits (?ref=clipboard&si=...&utm_...) that stop
+     * SoundCloud from recognising the playlist, so those are removed first. SoundCloud's own
+     * generated sets ("Related tracks", track and artist stations) live under /discover/sets/ and
+     * are loaded from SoundCloud's API directly.
+     */
+    private suspend fun resolveSoundCloud(url: String): LinkResult {
+        val u = url.toHttpUrlOrNull() ?: throw IOException("That link isn't valid")
+        val path = u.encodedPath.trimEnd('/')
+        if (path.startsWith("/discover/sets/")) return resolveSoundCloudSystemSet(path.removePrefix("/discover/sets/"), url)
+        val clean = "https://soundcloud.com$path"
+        return resolveNewPipe(ServiceList.SoundCloud, clean)
+    }
+
+    private suspend fun resolveSoundCloudSystemSet(rawName: String, url: String): LinkResult = withContext(Dispatchers.IO) {
+        val name = java.net.URLDecoder.decode(rawName, "UTF-8")
+        val clientId = org.schabi.newpipe.extractor.services.soundcloud.SoundcloudParsingHelper.clientId()
+        val api = "https://api-v2.soundcloud.com"
+
+        // personalized-tracks::<you>:<trackId> = "Related tracks", track-stations:<trackId> = a track's station
+        val trackId = Regex("(?:personalized-tracks::[^:]*:|track-stations?:)(\\d+)").find(name)?.groupValues?.get(1)
+        val artistId = Regex("artist-stations?:(\\d+)").find(name)?.groupValues?.get(1)
+
+        val (title, tracks) = when {
+            trackId != null -> {
+                val seed = runCatching { JSONObject(fetch("$api/tracks/$trackId?client_id=$clientId")) }.getOrNull()
+                val related = pagedSoundCloud("$api/tracks/$trackId/related?client_id=$clientId&limit=50", clientId, 100)
+                val all = listOfNotNull(seed?.let { soundCloudTrack(it) }) + related
+                val seedTitle = seed?.optString("title").orEmpty()
+                val t = if (name.startsWith("track-station")) "Station: $seedTitle" else "Related tracks: $seedTitle"
+                t.trimEnd(' ', ':') to all
+            }
+            artistId != null -> {
+                val user = runCatching { JSONObject(fetch("$api/users/$artistId?client_id=$clientId")) }.getOrNull()
+                val tracks = pagedSoundCloud("$api/users/$artistId/tracks?client_id=$clientId&limit=50", clientId, 200)
+                "Station: ${user?.optString("username").orEmpty()}".trimEnd(' ', ':') to tracks
+            }
+            else -> throw IOException("This SoundCloud mix is only visible when signed in to SoundCloud. Try a playlist or song link instead.")
+        }
+        val list = tracks.distinctBy { it.key }
+        if (list.isEmpty()) throw IOException("That SoundCloud set looks empty")
+        LinkResult.Collection(
+            CollectionDetail(
+                RemoteCollection(url, title, "SoundCloud", list.firstOrNull()?.artworkUrl, list.size.toLong()),
+                list,
+            )
+        )
+    }
+
+    /** Reads a SoundCloud API list, following next_href pages up to [max] tracks. */
+    private fun pagedSoundCloud(first: String, clientId: String, max: Int): List<Track> {
+        val out = ArrayList<Track>()
+        var next: String? = first
+        var pages = 0
+        while (next != null && out.size < max && pages < 6) {
+            val json = JSONObject(fetch(next))
+            val items = json.optJSONArray("collection") ?: JSONArray()
+            for (i in 0 until items.length()) {
+                val o = items.optJSONObject(i) ?: continue
+                // Some lists wrap the track: {"track": {...}}
+                soundCloudTrack(o.optJSONObject("track") ?: o)?.let(out::add)
+            }
+            next = json.optString("next_href").takeIf { it.startsWith("http") }
+                ?.let { if (it.contains("client_id=")) it else "$it${if (it.contains('?')) "&" else "?"}client_id=$clientId" }
+            pages++
+        }
+        return out
+    }
+
+    private fun soundCloudTrack(o: JSONObject): Track? {
+        if (o.optString("kind") != "track") return null
+        if (o.optString("policy") == "BLOCK") return null
+        val link = o.optString("permalink_url").takeIf { it.startsWith("http") } ?: return null
+        val art = (o.optString("artwork_url").takeIf { it.startsWith("http") }
+            ?: o.optJSONObject("user")?.optString("avatar_url")?.takeIf { it.startsWith("http") })
+            ?.replace("-large.", "-t500x500.")
+        return Track(
+            source = SourceType.SOUNDCLOUD,
+            sourceId = link,
+            title = o.optString("title").ifEmpty { return null },
+            artist = o.optJSONObject("user")?.optString("username").orEmpty(),
+            durationSec = (o.optLong("full_duration", 0).takeIf { it > 0 } ?: o.optLong("duration", 0)) / 1000,
+            artworkUrl = art,
+        )
     }
 
     // ---------------------------------------------------------------- Deezer
