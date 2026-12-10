@@ -36,6 +36,7 @@ import kotlinx.coroutines.runBlocking
  */
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private var countJob: kotlinx.coroutines.Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var exoPlayer: ExoPlayer
     private var castPlayer: CastPlayer? = null
@@ -89,11 +90,20 @@ class PlaybackService : MediaSessionService() {
         // Start at the speed the listener last chose.
         player.playbackParameters = speedParams(container.settings.speed.value, container.settings.keepPitch.value)
 
+        // A song only counts as played (history, charts) once it's played for 30 seconds.
         val historyListener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                countJob?.cancel()
                 val key = mediaItem?.mediaId ?: return
                 val playlistId = mediaItem.mediaMetadata.extras?.getLong(EXTRA_PLAYLIST_ID, 0L)?.takeIf { it > 0 }
-                scope.launch(Dispatchers.IO) { container.library.recordPlay(key, playlistId) }
+                countJob = scope.launch {
+                    val p = { session?.player ?: exoPlayer }
+                    app.mixtape.data.PlayCounting.awaitCounted(
+                        isPlaying = { p()?.isPlaying == true },
+                        durationMs = { p()?.duration?.coerceAtLeast(0L) ?: 0L },
+                    )
+                    launch(Dispatchers.IO) { container.library.recordPlay(key, playlistId) }
+                }
             }
         }
         player.addListener(historyListener)

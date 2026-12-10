@@ -62,10 +62,10 @@ class VideoLibrary(
             related = related.take(12).ifEmpty { prev?.related.orEmpty() },
         )
         update { list -> listOf(entry) + list.filter { it.video.id != video.id } }
-        logPlay(video)
     }
 
-    private fun logPlay(video: VideoItem) {
+    /** Counts a watch towards your video charts. Called once it has played for 30 seconds. */
+    fun countWatch(video: VideoItem) {
         val dao = plays ?: return
         scope.launch {
             runCatching {
