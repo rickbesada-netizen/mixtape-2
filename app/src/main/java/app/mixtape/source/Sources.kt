@@ -18,6 +18,10 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.io.IOException
+import org.json.JSONArray
+import org.json.JSONObject
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.services.soundcloud.SoundcloudParsingHelper
 
 /** Every streaming source implements this. Spotify does not: it only supplies metadata. */
 interface MusicSource {
@@ -137,27 +141,112 @@ class SoundCloudSource : MusicSource {
 
     override suspend fun resolveStream(sourceId: String, forDownload: Boolean): ResolvedStream =
         withContext(Dispatchers.IO) {
-            val info = StreamInfo.getInfo(service, sourceId)
-            val streams = info.audioStreams.filter { it.isUrl }
-            val progressive = streams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
-            val hls = streams.filter { it.deliveryMethod == DeliveryMethod.HLS }
+            // NewPipe first; if it finds nothing usable (SoundCloud keeps adding new formats),
+            // ask SoundCloud's API directly and take any format that isn't copy-protected.
+            val viaNewPipe = runCatching { newPipeStream(sourceId) }
+            viaNewPipe.getOrNull() ?: try {
+                apiStream(sourceId, forDownload)
+            } catch (e: Exception) {
+                throw (e as? SoundCloudUnavailable) ?: viaNewPipe.exceptionOrNull() ?: e
+            }
+        }
 
-            // Downloads of HLS are only supported for MP3 segments (they concatenate cleanly).
-            val chosen = progressive.maxByOrNull { it.kbps() }
-                ?: hls.firstOrNull { it.format == MediaFormat.MP3 }
-                ?: (if (!forDownload) hls.maxByOrNull { it.kbps() } else null)
-                ?: throw IOException("No usable SoundCloud stream for this track")
+    private fun newPipeStream(sourceId: String): ResolvedStream {
+        val info = StreamInfo.getInfo(service, sourceId)
+        val streams = info.audioStreams.filter { it.isUrl }
+        val progressive = streams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+        val hls = streams.filter { it.deliveryMethod == DeliveryMethod.HLS }
 
-            ResolvedStream(
-                url = chosen.content,
-                mimeType = chosen.format?.mimeType,
-                suffix = chosen.format?.suffix ?: "mp3",
-                bitrate = chosen.kbps(),
-                isHls = chosen.deliveryMethod == DeliveryMethod.HLS,
+        // HLS in MP3 or AAC can be saved as one file (the downloader joins the pieces); Opus
+        // pieces don't join cleanly, so they're the last choice.
+        val chosen = progressive.maxByOrNull { it.kbps() }
+            ?: hls.firstOrNull { it.format == MediaFormat.MP3 }
+            ?: hls.filter { it.format == MediaFormat.M4A }.maxByOrNull { it.kbps() }
+            ?: hls.maxByOrNull { it.kbps() }
+            ?: throw IOException("No usable SoundCloud stream for this track")
+
+        return ResolvedStream(
+            url = chosen.content,
+            mimeType = chosen.format?.mimeType,
+            suffix = chosen.format?.suffix ?: "mp3",
+            bitrate = chosen.kbps(),
+            isHls = chosen.deliveryMethod == DeliveryMethod.HLS,
+            isYoutube = false,
+            expiresAtMs = System.currentTimeMillis() + 20L * 60 * 1000,
+        )
+    }
+
+    /** One of the formats SoundCloud offers for a track. */
+    private class Option(val url: String, val protocol: String, val preset: String, val mime: String, val snipped: Boolean)
+
+    /** The track can't be played at all (blocked in this country, or SoundCloud Go+ only). */
+    private class SoundCloudUnavailable(message: String) : IOException(message)
+
+    private fun apiGet(url: String): JSONObject {
+        val r = NewPipe.getDownloader().get(url)
+        if (r.responseCode() !in 200..299) throw IOException("SoundCloud said ${r.responseCode()}")
+        return JSONObject(r.responseBody())
+    }
+
+    private fun apiStream(permalink: String, forDownload: Boolean): ResolvedStream {
+        val clientId = SoundcloudParsingHelper.clientId()
+        val enc = java.net.URLEncoder.encode(permalink.substringBefore('?'), "UTF-8")
+        val track = apiGet("https://api-v2.soundcloud.com/resolve?url=$enc&client_id=$clientId")
+        when (track.optString("policy")) {
+            "BLOCK" -> throw SoundCloudUnavailable("SoundCloud doesn't allow this track in your country")
+        }
+        val auth = track.optString("track_authorization")
+        val list = track.optJSONObject("media")?.optJSONArray("transcodings") ?: JSONArray()
+
+        val options = (0 until list.length()).mapNotNull { i ->
+            val t = list.optJSONObject(i) ?: return@mapNotNull null
+            val f = t.optJSONObject("format") ?: JSONObject()
+            Option(
+                url = t.optString("url").takeIf { it.startsWith("http") } ?: return@mapNotNull null,
+                protocol = f.optString("protocol"),
+                preset = t.optString("preset"),
+                mime = f.optString("mime_type"),
+                snipped = t.optBoolean("snipped", false),
+            )
+        }
+        val open = options.filter { !it.protocol.contains("encrypted") }
+        if (open.isEmpty()) {
+            throw SoundCloudUnavailable(
+                if (options.isEmpty()) "SoundCloud has no audio for this track"
+                else "This track is SoundCloud Go+ only (copy-protected), so it can't be played here"
+            )
+        }
+        fun rank(o: Option): Int {
+            val isMp3 = o.preset.contains("mp3") || o.mime.contains("mpeg")
+            val isAac = o.preset.contains("aac") || o.mime.contains("mp4") || o.mime.contains("aac")
+            val base = when {
+                o.protocol == "progressive" && isMp3 -> 0
+                o.protocol == "progressive" -> 1
+                isMp3 -> 2
+                isAac && o.preset.contains("160") -> 3
+                isAac -> 4
+                else -> if (forDownload) 9 else 5 // Opus
+            }
+            return base + if (o.snipped) 100 else 0 // 30-second previews only as a last resort
+        }
+        for (o in open.sortedBy(::rank)) {
+            val url = runCatching {
+                apiGet("${o.url}?client_id=$clientId&track_authorization=$auth").getString("url")
+            }.getOrNull() ?: continue
+            val isMp3 = o.preset.contains("mp3") || o.mime.contains("mpeg")
+            val isOpus = o.preset.contains("opus") || o.mime.contains("ogg")
+            return ResolvedStream(
+                url = url,
+                mimeType = o.mime.substringBefore(';').ifEmpty { null },
+                suffix = when { isMp3 -> "mp3"; isOpus -> "opus"; else -> "m4a" },
+                bitrate = Regex("(\\d+)k").find(o.preset)?.groupValues?.get(1)?.toIntOrNull() ?: 128,
+                isHls = o.protocol != "progressive",
                 isYoutube = false,
                 expiresAtMs = System.currentTimeMillis() + 20L * 60 * 1000,
             )
         }
+        throw IOException("Couldn't get this track from SoundCloud")
+    }
 }
 
 class SourceRegistry(val youtube: YouTubeSource, val soundcloud: SoundCloudSource) {

@@ -285,7 +285,10 @@ class DownloadWorker(appContext: Context, params: WorkerParameters) : CoroutineW
         return done
     }
 
-    /** SoundCloud HLS: fetch the media playlist and concatenate its MP3 segments. */
+    /**
+     * SoundCloud HLS: fetch the media playlist and join its pieces into one file. MP3 and AAC
+     * pieces join cleanly; AAC in MP4 pieces comes with a header piece (EXT-X-MAP) that goes first.
+     */
     private suspend fun downloadHls(key: String, stream: ResolvedStream, file: File, title: String?): Long {
         var playlistUrl = stream.url
         var text = fetchText(playlistUrl)
@@ -300,9 +303,13 @@ class DownloadWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             throw IOException("This SoundCloud track is protected and can only be streamed")
         }
         val base = playlistUrl.toHttpUrl()
-        val segments = text.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        val init = text.lines().firstOrNull { it.startsWith("#EXT-X-MAP") }
+            ?.let { Regex("URI=\"([^\"]+)\"").find(it)?.groupValues?.get(1) }
+            ?.let { base.resolve(it)!!.toString() }
+        val pieces = text.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
             .map { base.resolve(it)!!.toString() }
-        if (segments.isEmpty()) throw IOException("HLS playlist has no segments")
+        if (pieces.isEmpty()) throw IOException("HLS playlist has no segments")
+        val segments = listOfNotNull(init) + pieces
 
         file.delete()
         var done = 0L
