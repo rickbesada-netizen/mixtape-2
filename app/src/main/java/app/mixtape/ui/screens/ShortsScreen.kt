@@ -134,6 +134,13 @@ fun ShortsScreen(onBack: () -> Unit, openVideo: (String) -> Unit, openChannel: (
 
     val pagerState = rememberPagerState { shorts.size }
 
+    // A Short counts towards your charts after 30 seconds (or nearly all of it, if it's shorter).
+    LaunchedEffect(pagerState.settledPage, shorts.isNotEmpty()) {
+        val v = shorts.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
+        app.mixtape.data.PlayCounting.awaitCounted({ player.isPlaying }, { player.duration.coerceAtLeast(0L) })
+        container.videoLibrary.countWatch(v)
+    }
+
     LaunchedEffect(pagerState.settledPage, shorts.isNotEmpty()) {
         val page = pagerState.settledPage
         val v = shorts.getOrNull(page) ?: return@LaunchedEffect

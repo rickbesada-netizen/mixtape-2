@@ -437,6 +437,15 @@ private fun VideoScreenContent(
         }
     }
 
+    // Counts towards your charts only once it has played for 30 seconds.
+    LaunchedEffect(videoId, options?.videoId) {
+        val o = options?.takeIf { it.videoId == videoId } ?: return@LaunchedEffect
+        app.mixtape.data.PlayCounting.awaitCounted({ player.isPlaying }, { player.duration.coerceAtLeast(0L) })
+        container.videoLibrary.countWatch(
+            VideoItem(o.videoId, o.title, o.uploader, o.channelUrl, o.thumbnailUrl, o.durationSec, o.viewCount, o.uploaded, o.channelAvatar, o.isLive),
+        )
+    }
+
     LaunchedEffect(videoId) {
         val resume = container.videoLibrary.resumeAt(videoId)
         offlineFile = container.downloads.completedFile(videoKey)
