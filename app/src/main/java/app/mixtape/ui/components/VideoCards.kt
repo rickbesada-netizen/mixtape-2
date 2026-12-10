@@ -134,7 +134,7 @@ fun VideoCard(
             Column(Modifier.weight(1f)) {
                 Text(v.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                 Text(
-                    listOf(v.channel, viewsText(v.views), v.ago).filter { it.isNotBlank() }.joinToString(" · "),
+                    listOf(v.channel, viewsText(v.views), app.mixtape.ui.screens.friendlyDate(v.ago)).filter { it.isNotBlank() }.joinToString(" · "),
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -200,7 +200,7 @@ fun VideoRowItem(
         Column(Modifier.weight(1f)) {
             Text(v.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             Text(v.channel, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            val meta = listOf(viewsText(v.views), v.ago).filter { it.isNotBlank() }.joinToString(" · ")
+            val meta = listOf(viewsText(v.views), app.mixtape.ui.screens.friendlyDate(v.ago)).filter { it.isNotBlank() }.joinToString(" · ")
             if (meta.isNotBlank()) Text(meta, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         VideoMenu(v, extraMenu)

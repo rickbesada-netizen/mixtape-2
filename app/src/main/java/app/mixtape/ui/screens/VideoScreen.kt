@@ -197,6 +197,28 @@ internal suspend fun preloadVideo(container: AppContainer, videoId: String, maxH
 /** The panels that slide up under the video, like YouTube's. */
 private enum class Panel { CHAPTERS, COMMENTS, DESCRIPTION }
 
+/**
+ * "2026-12-09T08:19:02-08:00" -> "1 day ago" (or "9 Dec 2026" once it's older than a month).
+ * Text YouTube already wrote nicely ("3 days ago") is left alone.
+ */
+internal fun friendlyDate(raw: String): String {
+    val t = raw.trim()
+    val date = runCatching { java.time.OffsetDateTime.parse(t).toInstant() }.getOrNull()
+        ?: runCatching { java.time.LocalDate.parse(t.take(10)).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant() }.getOrNull()
+        ?: return t
+    val secs = java.time.Duration.between(date, java.time.Instant.now()).seconds.coerceAtLeast(0)
+    fun ago(n: Long, unit: String) = "$n $unit${if (n == 1L) "" else "s"} ago"
+    return when {
+        secs < 60 -> "just now"
+        secs < 3_600 -> ago(secs / 60, "minute")
+        secs < 86_400 -> ago(secs / 3_600, "hour")
+        secs < 7 * 86_400 -> ago(secs / 86_400, "day")
+        secs < 30 * 86_400 -> ago(secs / (7 * 86_400), "week")
+        else -> date.atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            .format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy"))
+    }
+}
+
 private fun clock(ms: Long): String = formatDuration((ms / 1000).coerceAtLeast(0)).ifEmpty { "0:00" }
 
 /** A YouTube look-alike pill button. */
@@ -236,6 +258,27 @@ fun VideoScreen(
     onMinimize: () -> Unit = onBack,
     onExpand: () -> Unit = {},
     onClose: () -> Unit = onBack,
+) {
+    // The watch page sits on top of everything (outside the app's Scaffold), so text has no
+    // colour to inherit and fell back to black on the dark background. Give it the theme's.
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onBackground,
+    ) {
+        VideoScreenContent(videoId, onBack, openChannel, openVideo, minimized, miniBottomPadding, onMinimize, onExpand, onClose)
+    }
+}
+
+@Composable
+private fun VideoScreenContent(
+    videoId: String,
+    onBack: () -> Unit,
+    openChannel: (String) -> Unit,
+    openVideo: (String) -> Unit,
+    minimized: Boolean,
+    miniBottomPadding: androidx.compose.ui.unit.Dp,
+    onMinimize: () -> Unit,
+    onExpand: () -> Unit,
+    onClose: () -> Unit,
 ) {
     // Back (when nothing else is open) shrinks the video into the corner, like YouTube.
     // Declared first so fullscreen / panel Back handlers below win while they're open.
@@ -1150,7 +1193,7 @@ private fun Details(
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
                     Text(p.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(
-                        listOf(p.channel, viewsText(p.views), p.ago).filter { it.isNotBlank() }.joinToString(" · "),
+                        listOf(p.channel, viewsText(p.views), friendlyDate(p.ago)).filter { it.isNotBlank() }.joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -1163,11 +1206,11 @@ private fun Details(
             Column(Modifier.fillMaxWidth().clickable(onClick = onDescription).padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
                 Text(o.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val tags = remember(o.description) {
-                    Regex("#\\w+").findAll(YouTubeWatch.htmlToText(o.description)).map { it.value }.distinct().take(2).joinToString(" ")
+                    Regex("#\\p{L}[\\p{L}\\p{N}_]*").findAll(YouTubeWatch.htmlToText(o.description)).map { it.value }.distinct().take(2).joinToString(" ")
                 }
                 Text(
                     buildAnnotatedString {
-                        append(listOf(if (o.isLive) "LIVE" else "", viewsText(o.viewCount), o.uploaded, tags).filter { it.isNotBlank() }.joinToString("  "))
+                        append(listOf(if (o.isLive) "LIVE" else "", viewsText(o.viewCount), friendlyDate(o.uploaded), tags).filter { it.isNotBlank() }.joinToString("  "))
                         withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)) { append("  ...more") }
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -1395,7 +1438,7 @@ private fun DescriptionPanel(
                     val likes = votes?.first?.takeIf { it >= 0 } ?: o.likeCount
                     Stat(if (likes >= 0) compactCount(likes) else "-", "Likes")
                     Stat(if (o.viewCount >= 0) java.text.NumberFormat.getIntegerInstance().format(o.viewCount) else "-", "Views")
-                    Stat(o.uploaded.ifBlank { "-" }, "Uploaded")
+                    Stat(friendlyDate(o.uploaded).ifBlank { "-" }, "Uploaded")
                 }
                 // Timestamps like 1:23 in the description jump to that moment.
                 val text = remember(o.description) { YouTubeWatch.htmlToText(o.description) }
