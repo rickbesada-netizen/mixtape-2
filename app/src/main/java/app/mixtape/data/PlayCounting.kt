@@ -7,18 +7,16 @@ object PlayCounting {
     const val MIN_PLAYED_MS = 30_000L
 
     /**
-     * Waits until something has really played for 30 seconds (paused time doesn't count). For
-     * anything shorter than that (a short clip, a Short), playing almost all of it counts.
+     * Waits until something has really played for at least 30 seconds (paused time doesn't count).
+     * No exceptions: anything shorter than 30 seconds, or skipped before then, never counts.
      * Call from the main thread, since it asks the player. Cancel it when the song / video changes.
      */
-    suspend fun awaitCounted(isPlaying: () -> Boolean, durationMs: () -> Long) {
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun awaitCounted(isPlaying: () -> Boolean, durationMs: () -> Long = { 0L }) {
         var played = 0L
-        while (true) {
+        while (played < MIN_PLAYED_MS) {
             delay(1_000)
             if (isPlaying()) played += 1_000
-            val d = durationMs()
-            val need = if (d in 1 until MIN_PLAYED_MS) (d * 9 / 10).coerceAtLeast(1_000) else MIN_PLAYED_MS
-            if (played >= need) return
         }
     }
 }
