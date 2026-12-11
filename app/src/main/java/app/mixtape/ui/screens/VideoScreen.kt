@@ -99,6 +99,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -207,7 +208,7 @@ private fun MoreVideosRow(videos: List<VideoItem>, onOpen: (String) -> Unit, onC
             .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000), Color(0xF2000000))))
             .pointerInput(Unit) {
                 // Pull the row down to put it away.
-                androidx.compose.foundation.gestures.detectVerticalDragGestures(
+                detectVerticalDragGestures(
                     onDragStart = { pulled = 0f },
                     onVerticalDrag = { _, dy -> pulled += dy },
                     onDragEnd = { if (pulled > 40 * density) onClose() },
