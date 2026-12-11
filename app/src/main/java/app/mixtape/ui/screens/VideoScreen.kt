@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +30,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -194,6 +198,52 @@ internal suspend fun preloadVideo(container: AppContainer, videoId: String, maxH
     app.mixtape.player.VideoCache.preload(videoUpstream(container), c.videoUrl, if (c.muxed) null else c.audioUrl)
 }
 
+/** Full screen "More videos": a row of cards along the bottom, over the video. */
+@Composable
+private fun MoreVideosRow(videos: List<VideoItem>, onOpen: (String) -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    var pulled by remember { mutableFloatStateOf(0f) }
+    Column(
+        modifier.fillMaxWidth()
+            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000), Color(0xF2000000))))
+            .pointerInput(Unit) {
+                // Pull the row down to put it away.
+                androidx.compose.foundation.gestures.detectVerticalDragGestures(
+                    onDragStart = { pulled = 0f },
+                    onVerticalDrag = { _, dy -> pulled += dy },
+                    onDragEnd = { if (pulled > 40 * density) onClose() },
+                )
+            }
+            .padding(top = 28.dp, bottom = 16.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("More videos", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
+        }
+        androidx.compose.foundation.lazy.LazyRow(
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(videos.take(30), key = { "more-" + it.id }) { v ->
+                Column(Modifier.width(230.dp).clickable { onOpen(v.id) }) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF222222))) {
+                        AsyncImage(model = v.thumbnail, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        if (v.durationSec > 0) {
+                            Text(
+                                formatDuration(v.durationSec), color = Color.White, style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                                    .background(Color(0xCC000000), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(v.title, color = Color.White, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(v.channel, color = Color(0xFFAAAAAA), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
 /** The panels that slide up under the video, like YouTube's. */
 private enum class Panel { CHAPTERS, COMMENTS, DESCRIPTION }
 
@@ -304,6 +354,12 @@ private fun VideoScreenContent(
     var selected by remember { mutableStateOf<VideoChoice?>(null) }
     var offlineFile by remember { mutableStateOf<File?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
+    /** Full screen: the "More videos" row swiped up from the bottom. */
+    var moreVideos by remember { mutableStateOf(false) }
+    /** While sliding the left / right side in full screen: (volume?, level 0..1), for the bubble. */
+    var sideLevel by remember { mutableStateOf<Pair<Boolean, Float>?>(null) }
+    var brightnessLevel by remember { mutableFloatStateOf(-1f) }
+    var volumeLevel by remember { mutableFloatStateOf(-1f) }
     var zoomFill by remember { mutableStateOf(false) }
     var fullscreenFromRotation by remember { mutableStateOf(false) }
     var votes by remember { mutableStateOf<Pair<Long, Long>?>(null) }
@@ -591,9 +647,49 @@ private fun VideoScreenContent(
         }
     }
 
+    // ---------------------------------------------------------------- brightness / volume slides
+
+    val audio = remember { context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager }
+
+    /** Left side, up = brighter. Only this screen gets brighter, not the whole phone. */
+    fun slideBrightness(delta: Float) {
+        val window = activity?.window ?: return
+        var current = if (brightnessLevel >= 0f) brightnessLevel else window.attributes.screenBrightness
+        if (current < 0f) {
+            current = runCatching {
+                android.provider.Settings.System.getInt(context.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f
+            }.getOrDefault(0.5f)
+        }
+        val next = (current + delta * 1.3f).coerceIn(0.01f, 1f)
+        brightnessLevel = next
+        window.attributes = window.attributes.apply { screenBrightness = next }
+        sideLevel = false to next
+    }
+
+    /** Right side, up = louder. */
+    fun slideVolume(delta: Float) {
+        val stream = android.media.AudioManager.STREAM_MUSIC
+        val max = audio.getStreamMaxVolume(stream).coerceAtLeast(1)
+        if (volumeLevel < 0f) volumeLevel = audio.getStreamVolume(stream).toFloat() / max
+        volumeLevel = (volumeLevel + delta * 1.3f).coerceIn(0f, 1f)
+        runCatching { audio.setStreamVolume(stream, kotlin.math.round(volumeLevel * max).toInt(), 0) }
+        sideLevel = true to volumeLevel
+    }
+
+    /** Back to the phone's own brightness (leaving full screen or the video). */
+    fun resetBrightness() {
+        val window = activity?.window ?: return
+        if (brightnessLevel >= 0f) {
+            window.attributes = window.attributes.apply {
+                screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+        }
+        brightnessLevel = -1f
+    }
+
     fun setFullscreen(on: Boolean, fromButton: Boolean) {
         fullscreen = on
-        if (!on) zoomFill = false
+        if (!on) { zoomFill = false; moreVideos = false; resetBrightness() }
         applySystemBars(on)
         if (fromButton) {
             fullscreenFromRotation = false
@@ -615,6 +711,7 @@ private fun VideoScreenContent(
     }
     androidx.activity.compose.BackHandler(enabled = fullscreen && !minimized) { setFullscreen(false, fromButton = true) }
     androidx.activity.compose.BackHandler(enabled = !fullscreen && panel != null && !minimized) { panel = null }
+    androidx.activity.compose.BackHandler(enabled = fullscreen && moreVideos && !minimized) { moreVideos = false }
 
     // Dragging the video down: how far (pixels), and how far it takes to shrink completely.
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -626,7 +723,9 @@ private fun VideoScreenContent(
         panel = null
         onMinimize()
     }
-    DisposableEffect(Unit) { onDispose { applySystemBars(false) } }
+    DisposableEffect(Unit) { onDispose { applySystemBars(false); resetBrightness() } }
+    // The level bubble fades a moment after the finger stops.
+    LaunchedEffect(sideLevel) { if (sideLevel != null) { delay(800); sideLevel = null } }
 
     // ---------------------------------------------------------------- the video with its controls
 
@@ -648,11 +747,16 @@ private fun VideoScreenContent(
                         },
                         onDoubleTapSide = { forward -> seekBy(if (forward) 10_000 else -10_000) },
                         onSingleTap = { if (controlsVisible) controlsVisible = false else poke() },
+                        isFullscreen = { fullscreen },
+                        onSideSlide = { right, delta -> if (right) slideVolume(delta) else slideBrightness(delta) },
+                        onSideSlideEnd = { volumeLevel = -1f },
+                        onSwipeUp = { if (currentUpNext.isNotEmpty()) { moreVideos = true; controlsVisible = false } },
                         onDrag = { dy -> if (!fullscreen) scope.launch { dragAnim.snapTo(dy) } },
                         onDragEnd = { dy, vy ->
                             if (fullscreen) {
-                                // In full screen a drag down just leaves full screen.
-                                if (dy > 120 * density.density || vy > 1500f) setFullscreen(false, fromButton = true)
+                                // In full screen a drag down closes "More videos", or leaves full screen.
+                                if (moreVideos) { if (dy > 40 * density.density || vy > 800f) moreVideos = false }
+                                else if (dy > 120 * density.density || vy > 1500f) setFullscreen(false, fromButton = true)
                             } else scope.launch {
                                 if (dy > dragMaxPx * 0.25f || vy > 1500f) {
                                     // Far enough (or flicked): finish the shrink into the corner.
@@ -786,8 +890,55 @@ private fun VideoScreenContent(
                 Text(it, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(24.dp))
             }
 
+            // Brightness / volume bubble while sliding the sides in full screen.
+            sideLevel?.let { (isVolume, level) ->
+                Column(
+                    Modifier.align(if (isVolume) Alignment.CenterEnd else Alignment.CenterStart)
+                        .padding(horizontal = 48.dp)
+                        .background(Color(0xB3000000), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        when {
+                            !isVolume -> Icons.Filled.LightMode
+                            level <= 0f -> Icons.AutoMirrored.Filled.VolumeOff
+                            else -> Icons.AutoMirrored.Filled.VolumeUp
+                        },
+                        if (isVolume) "Volume" else "Brightness",
+                        tint = Color.White,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Box(Modifier.width(6.dp).height(110.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x55FFFFFF))) {
+                        Box(
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(level.coerceIn(0f, 1f))
+                                .background(Color.White),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text("${(level * 100).toInt()}%", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            // Full screen: swipe up for a row of more videos along the bottom, like YouTube.
+            if (fullscreen && moreVideos && !inPip) {
+                // Tap above the row to close it.
+                Box(
+                    Modifier.fillMaxSize().clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null,
+                    ) { moreVideos = false },
+                )
+                MoreVideosRow(
+                    videos = upNext,
+                    onOpen = { id -> moreVideos = false; openVideo(id) },
+                    onClose = { moreVideos = false },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            }
+
             // YouTube's red bar along the bottom edge: thin while watching, grab-able with the controls up.
-            if (!inPip && options?.isLive != true) {
+            if (!inPip && options?.isLive != true && !(fullscreen && moreVideos)) {
                 SeekBar(
                     position = position,
                     buffered = buffered,
