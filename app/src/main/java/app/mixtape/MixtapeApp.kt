@@ -71,6 +71,9 @@ class MixtapeApp : Application(), coil.ImageLoaderFactory {
                 c.downloads.doneKeys().map { it as Any },
                 c.subscriptions.subscriptions().map { it as Any },
                 c.censor.edits.map { it as Any },
+                // New plays / watches, so your charts reach your other phones.
+                c.charts.musicChanges().map { it as Any },
+                c.charts.videoChanges().map { it as Any },
             )
         )
         runCatching { c.playlistSync.schedule() }

@@ -93,6 +93,9 @@ fun ChartsScreen(
     var offset by rememberSaveable { mutableIntStateOf(0) }
     val period = ChartPeriod.valueOf(periodName)
 
+    // Bring in what you've played on your other phones (same account).
+    LaunchedEffect(Unit) { container.cloud.syncSoon() }
+
     // Refresh the charts as new songs / videos are played.
     val musicChangesFlow = remember { container.charts.musicChanges() }
     val videoChangesFlow = remember { container.charts.videoChanges() }
