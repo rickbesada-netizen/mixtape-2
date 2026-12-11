@@ -256,6 +256,8 @@ class CloudSync(
             pushPendingDeletes()
             val pulled = pull()
             val pushed = push()
+            // Plays and video watches, so "Your charts" matches on every phone.
+            runCatching { syncPlays() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             val msg = "Synced ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date())}: " +
                 "$pulled updates from the cloud, $pushed playlists uploaded"
             _status.value = msg
@@ -451,6 +453,146 @@ class CloudSync(
                 .put("deleted", it.deleted)
         }
         upsert("subscriptions", rows)
+    }
+
+    // ---------------------------------------------------------------- plays (charts)
+
+    /** True when the project has no play_events tables yet (older schema): skip quietly. */
+    private var playsTableMissing = false
+
+    /** A random id for this phone, so its own plays can be told apart from your other phones'. */
+    private val deviceTag: String
+        get() = prefs.getString("device_tag", null) ?: UUID.randomUUID().toString().take(8).also {
+            prefs.edit().putString("device_tag", it).apply()
+        }
+
+    private suspend fun syncPlays() {
+        val userId = _account.value?.userId ?: return
+        if (playsTableMissing) return
+        try {
+            pushPlays(userId)
+            pullPlays(userId)
+        } catch (e: CloudHttpException) {
+            if (e.code == 404 || e.message?.contains("play_events") == true) { playsTableMissing = true; return }
+            throw e
+        }
+    }
+
+    /** POST rows, skipping ones the cloud already has. */
+    private suspend fun insertIgnore(table: String, rows: List<JSONObject>) {
+        rows.chunked(500).forEach { chunk ->
+            rest("POST", table, JSONArray(chunk), prefer = "resolution=ignore-duplicates,return=minimal")
+        }
+    }
+
+    /** Rows added to [table] since [since] (server time), oldest first. */
+    private suspend fun getSince(table: String, since: String?): List<JSONObject> {
+        val out = mutableListOf<JSONObject>()
+        var offset = 0
+        val filter = since?.let { "&created_at=gte.${enc(it)}" }.orEmpty()
+        while (true) {
+            val arr = JSONArray(rest("GET", "$table?select=*$filter&order=created_at&limit=1000&offset=$offset"))
+            for (i in 0 until arr.length()) out += arr.getJSONObject(i)
+            if (arr.length() < 1000) break
+            offset += 1000
+        }
+        return out
+    }
+
+    private suspend fun pushPlays(userId: String) {
+        val mine = "$deviceTag:"
+        val tracks = db.tracks()
+        val playlists = db.playlists()
+        val history = db.history()
+        // Songs
+        var after = prefs.getLong("plays_pushed_$userId", 0)
+        while (true) {
+            val batch = history.ownSince(after, mine, 500)
+            if (batch.isEmpty()) break
+            val rows = batch.mapNotNull { h ->
+                val id = h.syncId ?: (mine + UUID.randomUUID()).also { history.setSyncId(h.id, it) }
+                val t = tracks.get(h.trackKey) ?: return@mapNotNull null
+                val playlistSync = h.playlistId?.let { playlists.get(it)?.syncId }
+                JSONObject()
+                    .put("user_id", userId).put("event_id", id).put("track_key", h.trackKey)
+                    .put("played_at", h.playedAt).put("playlist_sync_id", playlistSync ?: JSONObject.NULL)
+                    .put("source", t.source).put("source_id", t.sourceId)
+                    .put("title", t.title).put("artist", t.artist).put("album", t.album ?: JSONObject.NULL)
+                    .put("duration_sec", t.durationSec).put("artwork_url", t.artworkUrl ?: JSONObject.NULL)
+            }
+            insertIgnore("play_events", rows)
+            after = batch.last().id
+            prefs.edit().putLong("plays_pushed_$userId", after).apply()
+        }
+        // Videos
+        val videos = db.videoPlays()
+        var vAfter = prefs.getLong("videos_pushed_$userId", 0)
+        while (true) {
+            val batch = videos.ownSince(vAfter, mine, 500)
+            if (batch.isEmpty()) break
+            val rows = batch.map { v ->
+                val id = v.syncId ?: (mine + UUID.randomUUID()).also { videos.setSyncId(v.id, it) }
+                JSONObject()
+                    .put("user_id", userId).put("event_id", id).put("video_id", v.videoId)
+                    .put("title", v.title).put("channel", v.channel)
+                    .put("channel_url", v.channelUrl ?: JSONObject.NULL)
+                    .put("thumbnail_url", v.thumbnailUrl ?: JSONObject.NULL)
+                    .put("duration_sec", v.durationSec).put("watched_at", v.watchedAt)
+            }
+            insertIgnore("video_play_events", rows)
+            vAfter = batch.last().id
+            prefs.edit().putLong("videos_pushed_$userId", vAfter).apply()
+        }
+    }
+
+    private suspend fun pullPlays(userId: String) {
+        val mine = "$deviceTag:"
+        // Songs played on your other phones
+        val since = prefs.getString("plays_pulled_$userId", null)
+        val allPlays = getSince("play_events", since)
+        val remote = allPlays.filter { !it.optString("event_id").startsWith(mine) }
+        if (remote.isNotEmpty()) {
+            val playlists = db.playlists()
+            val known = HashMap<String, Long?>()
+            library.saveTracks(remote.mapNotNull { it.toTrack() }.distinctBy { it.key })
+            db.history().insertAll(remote.mapNotNull { r ->
+                val key = r.optString("track_key").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                if (db.tracks().get(key) == null) return@mapNotNull null
+                val pSync = r.optString("playlist_sync_id").takeIf { it.isNotEmpty() && it != "null" }
+                val playlistId = pSync?.let { s -> known.getOrPut(s) { playlists.bySyncId(s)?.id } }
+                app.mixtape.data.db.HistoryEntity(
+                    trackKey = key,
+                    playedAt = r.optLong("played_at"),
+                    playlistId = playlistId,
+                    syncId = r.optString("event_id"),
+                )
+            })
+        }
+        allPlays.lastOrNull()?.optString("created_at")?.takeIf { it.isNotEmpty() }
+            ?.let { prefs.edit().putString("plays_pulled_$userId", it).apply() }
+
+        // Videos watched on your other phones
+        val vSince = prefs.getString("videos_pulled_$userId", null)
+        val all = getSince("video_play_events", vSince)
+        val vRemote = all.filter { !it.optString("event_id").startsWith(mine) }
+        if (vRemote.isNotEmpty()) {
+            db.videoPlays().insertAll(vRemote.mapNotNull { r ->
+                val id = r.optString("video_id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                fun str(k: String) = r.optString(k).takeIf { it.isNotEmpty() && it != "null" }
+                app.mixtape.data.db.VideoPlayEntity(
+                    videoId = id,
+                    title = r.optString("title"),
+                    channel = r.optString("channel"),
+                    channelUrl = str("channel_url"),
+                    thumbnailUrl = str("thumbnail_url"),
+                    durationSec = r.optLong("duration_sec"),
+                    watchedAt = r.optLong("watched_at"),
+                    syncId = r.optString("event_id"),
+                )
+            })
+        }
+        all.lastOrNull()?.optString("created_at")?.takeIf { it.isNotEmpty() }
+            ?.let { prefs.edit().putString("videos_pulled_$userId", it).apply() }
     }
 
     // ---------------------------------------------------------------- clean edits

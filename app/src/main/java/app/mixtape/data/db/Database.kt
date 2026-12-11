@@ -145,17 +145,19 @@ data class MatchEntity(
     val manual: Boolean,
 )
 
-@Entity(tableName = "history", indices = [Index("trackKey"), Index("playedAt")])
+@Entity(tableName = "history", indices = [Index("trackKey"), Index("playedAt"), Index(value = ["syncId"], unique = true)])
 data class HistoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val trackKey: String,
     val playedAt: Long = System.currentTimeMillis(),
     /** The playlist the song was played from (null = search, home, radio...). For "top playlists". */
     val playlistId: Long? = null,
+    /** Id shared with your other phones (account sync); null until it's uploaded. */
+    val syncId: String? = null,
 )
 
 /** One time you opened a video (every watch counts), for your video charts. */
-@Entity(tableName = "video_plays", indices = [Index("watchedAt"), Index("videoId")])
+@Entity(tableName = "video_plays", indices = [Index("watchedAt"), Index("videoId"), Index(value = ["syncId"], unique = true)])
 data class VideoPlayEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val videoId: String,
@@ -165,6 +167,8 @@ data class VideoPlayEntity(
     val thumbnailUrl: String?,
     val durationSec: Long,
     val watchedAt: Long = System.currentTimeMillis(),
+    /** Id shared with your other phones (account sync); null until it's uploaded. */
+    val syncId: String? = null,
 )
 
 @Dao
@@ -451,6 +455,18 @@ interface HistoryDao {
     /** Re-run the charts whenever something new is played. */
     @Query("SELECT COUNT(*) FROM history")
     fun countFlow(): Flow<Int>
+
+    // ------------------------------------------------------------------ account sync
+
+    /** This phone's own plays (not ones that came from your other phones) after row [after]. */
+    @Query("SELECT * FROM history WHERE id > :after AND (syncId IS NULL OR syncId LIKE :mine || '%') ORDER BY id LIMIT :limit")
+    suspend fun ownSince(after: Long, mine: String, limit: Int): List<HistoryEntity>
+
+    @Query("UPDATE history SET syncId = :syncId WHERE id = :id")
+    suspend fun setSyncId(id: Long, syncId: String)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAll(rows: List<HistoryEntity>)
 }
 
 data class ArtistPlays(val name: String, val plays: Int, val songs: Int, val artworkUrl: String?, val seconds: Long)
@@ -517,6 +533,15 @@ interface VideoPlayDao {
 
     @Query("SELECT MIN(watchedAt) FROM video_plays")
     suspend fun firstWatch(): Long?
+
+    @Query("SELECT * FROM video_plays WHERE id > :after AND (syncId IS NULL OR syncId LIKE :mine || '%') ORDER BY id LIMIT :limit")
+    suspend fun ownSince(after: Long, mine: String, limit: Int): List<VideoPlayEntity>
+
+    @Query("UPDATE video_plays SET syncId = :syncId WHERE id = :id")
+    suspend fun setSyncId(id: Long, syncId: String)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAll(rows: List<VideoPlayEntity>)
 
     @Query("DELETE FROM video_plays")
     suspend fun clear()
@@ -590,7 +615,7 @@ interface CensorDao {
         DownloadEntity::class, MatchEntity::class, HistoryEntity::class,
         SubscriptionEntity::class, CensorEntity::class, VideoPlayEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -655,9 +680,19 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v7: plays and video watches carry an id so they sync to your other phones. */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE history ADD COLUMN syncId TEXT")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_history_syncId` ON `history` (`syncId`)")
+                db.execSQL("ALTER TABLE video_plays ADD COLUMN syncId TEXT")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_video_plays_syncId` ON `video_plays` (`syncId`)")
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "mixtape.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
     }
