@@ -265,7 +265,10 @@ class PlayerConnection(
             try {
                 val seed = library.getTrack(seedKey) ?: queued.firstOrNull { it.key == seedKey } ?: return@launch
                 val recent = runCatching { library.recent().first().take(40) }.getOrDefault(emptyList())
-                val more = radio.similarTo(seed, queued + recent)
+                val more = radio.similarTo(seed, queued + recent).ifEmpty {
+                    // No internet (or nothing found): similar songs you've downloaded instead.
+                    library.similarDownloaded(seed, queued.map { it.key }.toSet())
+                }
                 if (more.isEmpty()) return@launch
                 library.saveTracks(more)
                 radioKeys += more.map { it.key }
@@ -295,6 +298,16 @@ class PlayerConnection(
             c.play()
             maybeAutoplay(c, force = true)
         }
+    }
+
+    /**
+     * Plays just this song, then songs similar to it (not the rest of the list it was in): what
+     * tapping a song in search or Downloads does. Offline, the similar songs come from your downloads.
+     */
+    fun playThenSimilar(track: Track) {
+        scope.launch { library.saveTracks(listOf(track)) }
+        radioKeys.clear()
+        startRadio(track)
     }
 
     /** Switch where autoplay's songs come from, and redo the upcoming autoplay songs straight away. */

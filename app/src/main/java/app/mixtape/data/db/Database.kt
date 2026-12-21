@@ -173,6 +173,16 @@ data class VideoPlayEntity(
 
 @Dao
 interface TrackDao {
+    @Query("SELECT t.* FROM tracks t INNER JOIN downloads d ON d.trackKey = t.trackKey WHERE d.state = 'done'")
+    suspend fun downloadedTracks(): List<TrackEntity>
+
+    /** Songs that are in at least one of the same playlists as [key]. */
+    @Query(
+        "SELECT DISTINCT b.trackKey FROM playlist_tracks a INNER JOIN playlist_tracks b " +
+            "ON a.playlistId = b.playlistId WHERE a.trackKey = :key AND b.trackKey != :key"
+    )
+    suspend fun sharingPlaylistWith(key: String): List<String>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(tracks: List<TrackEntity>)
 
