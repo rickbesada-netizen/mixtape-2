@@ -275,7 +275,7 @@ fun DownloadsScreen(openVideo: (String) -> Unit, openPlaylist: (Long) -> Unit) {
                                 modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
                             )
                         }
-                        songRows(looseSongs, liked, actions::play, container)
+                        songRows(looseSongs, liked, { list, i -> list.getOrNull(i)?.let { container.player.playThenSimilar(it) } }, container)
                     }
                 }
                 DownloadsView.SONGS -> {
@@ -297,7 +297,7 @@ fun DownloadsScreen(openVideo: (String) -> Unit, openPlaylist: (Long) -> Unit) {
                                 app.mixtape.ui.components.SongSortButton(songSort, { songSort = it }, defaultLabel = "Recently downloaded")
                             }
                         }
-                        songRows(sortedSongs, liked, actions::play, container)
+                        songRows(sortedSongs, liked, { list, i -> list.getOrNull(i)?.let { container.player.playThenSimilar(it) } }, container)
                     }
                 }
                 DownloadsView.VIDEOS -> {
@@ -501,6 +501,7 @@ private fun SearchResults(
     openVideo: (String) -> Unit,
 ) {
     val actions = LocalTrackActions.current
+    val container = LocalContainer.current
     if (results.isEmpty()) {
         EmptyState(
             if (searchAll) "No songs in your playlists match \"$query\""
@@ -519,7 +520,7 @@ private fun SearchResults(
                     downloaded = t.key in doneKeys,
                     onClick = {
                         if (t.source == SourceType.YOUTUBE_VIDEO) openVideo(t.sourceId)
-                        else actions.play(resultTracks, i)
+                        else container.player.playThenSimilar(t)
                     },
                 )
                 if (inLists.isNotEmpty()) {

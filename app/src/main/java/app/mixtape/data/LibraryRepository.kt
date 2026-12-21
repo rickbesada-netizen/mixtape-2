@@ -144,6 +144,21 @@ class LibraryRepository(private val db: AppDatabase) {
         return id
     }
 
+    /**
+     * Downloaded songs most like [seed], for when there's no internet to ask for a radio: the same
+     * artist first, then songs that share a playlist with it. Nothing unrelated is added.
+     */
+    suspend fun similarDownloaded(seed: Track, avoid: Set<String>, limit: Int = 25): List<Track> {
+        val downloaded = tracks.downloadedTracks().map { it.toTrack() }.filter { it.key != seed.key && it.key !in avoid }
+        if (downloaded.isEmpty()) return emptyList()
+        fun artistWords(t: Track) = t.artist.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length > 1 }.toSet()
+        val seedArtist = artistWords(seed)
+        val sameArtist = downloaded.filter { t -> seedArtist.isNotEmpty() && artistWords(t).any { it in seedArtist } }
+        val inSameLists = tracks.sharingPlaylistWith(seed.key).toHashSet()
+        val sameList = downloaded.filter { it.key in inSameLists && it !in sameArtist }.shuffled()
+        return (sameArtist.shuffled() + sameList).take(limit)
+    }
+
     suspend fun recordPlay(key: String, playlistId: Long? = null) {
         if (tracks.get(key) == null) return
         // Only count the playlist if it still exists (it may have been deleted since).

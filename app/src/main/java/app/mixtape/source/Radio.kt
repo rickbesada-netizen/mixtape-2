@@ -70,7 +70,8 @@ class RadioEngine(
     private suspend fun fromSoundCloud(seed: Track): List<Track> = guarded {
         val scSeed = if (seed.source == SourceType.SOUNDCLOUD) seed else {
             val shown = seed.display()
-            soundcloud.search("${shown.artist} ${shown.title}".trim(), SearchFilter.SOUNDCLOUD).firstOrNull()
+            soundcloud.search("${shown.artist} ${shown.title}".trim(), SearchFilter.SOUNDCLOUD)
+                .take(8).firstOrNull { sameSong(seed, it) }
         }
         scSeed?.let { soundcloudRelated(it) }.orEmpty()
     }
@@ -121,12 +122,38 @@ class RadioEngine(
             .mapNotNull { NewPipeCollections.trackFromItem(it, service) }
     }
 
-    /** For a song we can't map to a YouTube id directly: find it on YouTube Music, then use its radio. */
+    /**
+     * For a song we can't map to a YouTube id directly: find the same song on YouTube Music, then
+     * use its radio. Only a result that really is the same song counts. Taking the top result as
+     * it came made "I Can't Let Go" start a radio from "I Can't Save You", and play that first.
+     */
     private suspend fun youtubeRadioBySearch(seed: Track): List<Track> {
         val shown = seed.display()
-        val hit = youtube.search("${shown.artist} ${shown.title}".trim(), SearchFilter.YT_MUSIC_SONGS).firstOrNull()
-            ?: return emptyList()
-        return youtubeRadio(hit.sourceId)
+        val hits = youtube.search("${shown.artist} ${shown.title}".trim(), SearchFilter.YT_MUSIC_SONGS).take(8)
+        val hit = hits.firstOrNull { sameSong(seed, it) } ?: return emptyList()
+        // The radio starts with the matched song itself: that's the song you're already hearing.
+        return youtubeRadio(hit.sourceId).filter { it.sourceId != hit.sourceId }
+    }
+
+    /** Is [other] the same song as [seed] (same title, and the same artist when both are known)? */
+    private fun sameSong(seed: Track, other: Track): Boolean {
+        fun baseTitle(t: Track) = normalize(
+            t.display().title
+                .replace(Regex("(?i)\\s*[(\\[].*?[)\\]]"), "")
+                .replace(Regex("(?i)\\b(feat|ft)\\.?\\b.*$"), "")
+                .replace(Regex("(?i)\\s+-\\s+.*$"), "")
+        )
+        val a = baseTitle(seed)
+        val b = baseTitle(other)
+        if (a.isEmpty() || b.isEmpty()) return false
+        // "Artist - Title" uploads: the title may carry the artist in front.
+        val titleOk = a == b || b.endsWith(" $a") || a.endsWith(" $b") ||
+            normalize(other.display().title).contains(a) && a.length >= 4
+        if (!titleOk) return false
+        val sa = normalize(seed.display().artist).split(" ").filter { it.length > 1 }.toSet()
+        if (sa.isEmpty()) return true
+        val oa = normalize(other.display().artist + " " + other.display().title).split(" ").toSet()
+        return sa.any { it in oa }
     }
 
     private fun soundcloudRelated(seed: Track): List<Track> {
