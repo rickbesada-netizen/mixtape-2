@@ -501,6 +501,7 @@ private fun SearchResults(
     openVideo: (String) -> Unit,
 ) {
     val actions = LocalTrackActions.current
+    val container = LocalContainer.current
     if (results.isEmpty()) {
         EmptyState(
             if (searchAll) "No songs in your playlists match \"$query\""
