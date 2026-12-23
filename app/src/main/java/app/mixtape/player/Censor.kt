@@ -70,10 +70,14 @@ class CensorStore(
         val shown = track.copy(title = track.originalTitle ?: track.title, artist = track.originalArtist ?: track.artist).display()
         val found = lyrics.find(shown.title, shown.artist, track.durationSec)
             ?: return Result.failure(IllegalStateException("Couldn't find lyrics for this song"))
-        if (found.synced.isEmpty()) {
-            return Result.failure(IllegalStateException("This song's lyrics have no timings, so mark it by ear"))
-        }
         val filter = CleanConverter.buildFilter(settings.cleanWords.value)
+        if (found.instrumental) return Result.success(emptyList())
+        if (found.synced.isEmpty()) {
+            // No timings: fine if the words are clean anyway; otherwise we know it swears but not where.
+            if (!filter.containsMatchIn(found.plain)) return Result.success(emptyList())
+            explicitUntimed += track.key
+            return Result.failure(IllegalStateException("This song swears but its lyrics have no timings, so mark it by ear"))
+        }
         val out = mutableListOf<CensorRange>()
         val lines = found.synced
         for ((i, line) in lines.withIndex()) {
@@ -87,24 +91,40 @@ class CensorStore(
                     val at = w.lastOrNull { it.charIndex <= m.range.first } ?: w.first()
                     val after = w.firstOrNull { it.charIndex > m.range.last }?.startMs
                         ?: min(at.startMs + 700, line.startMs + gap)
-                    out += CensorRange(max(0, at.startMs - 120), max(after, at.startMs + 250) + 120, auto = true)
+                    out += CensorRange(max(0, at.startMs - 200), max(after, at.startMs + 300) + 200, auto = true)
                 } else {
                     // Only a time per line: a line is sung at roughly 13 letters a second and
-                    // finishes before the next one starts, so place the word inside that.
+                    // finishes before the next one starts, so place the word inside that, with a
+                    // wide margin either side (a bleep a little long beats a swear getting through).
                     val sung = min(gap * 9 / 10, max(line.text.length * 75L, 900L))
                     val len = max(line.text.length, 1).toDouble()
-                    val start = line.startMs + (m.range.first / len * sung).toLong() - 300
-                    val end = line.startMs + ((m.range.last + 1) / len * sung).toLong() + 400
-                    out += CensorRange(max(0, start), end, auto = true)
+                    val start = line.startMs + (m.range.first / len * sung).toLong() - 600
+                    val end = line.startMs + ((m.range.last + 1) / len * sung).toLong() + 800
+                    out += CensorRange(max(0, start), max(end, start + 1_300), auto = true)
                 }
             }
         }
-        return Result.success(merge(out))
+        // Lyrics timed to a different version (a music video with an intro or outro): we can't
+        // tell which end the extra bit is, so cover the word at both possible spots.
+        val diffMs = if (found.durationSec > 0 && track.durationSec > 0) ((track.durationSec - found.durationSec) * 1000).toLong() else 0L
+        if (kotlin.math.abs(diffMs) in 2_500L..60_000L) {
+            out += out.toList().map { r -> CensorRange(max(0, r.startMs + diffMs), max(0, r.endMs + diffMs), auto = true) }
+        }
+        return Result.success(merge(out.filter { it.endMs > it.startMs }))
     }
+
+    /** Songs that swear but whose lyrics have no timings (clean mode can skip these). */
+    private val explicitUntimed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Clean mode knows this song swears but can't tell where. */
+    fun cantClean(key: String) = key in explicitUntimed
 
     // ---- Clean mode: cleaned automatically while playing ----
 
-    private val autoPrefs = context?.getSharedPreferences("auto_clean", android.content.Context.MODE_PRIVATE)
+    private val autoPrefs = context?.getSharedPreferences("auto_clean", android.content.Context.MODE_PRIVATE)?.also { p ->
+        // Spots found with older (weaker) rules: find them again.
+        if (p.getInt("_version", 0) < AUTO_VERSION) p.edit().clear().putInt("_version", AUTO_VERSION).apply()
+    }
     /** Songs checked this run: the bad-word spots found (empty = nothing to clean). */
     private val autoCache = java.util.concurrent.ConcurrentHashMap<String, List<CensorRange>>()
     private val autoLoading = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -155,10 +175,14 @@ class CensorStore(
     fun clearAuto() {
         autoCache.clear()
         autoMissing.clear()
-        autoPrefs?.edit()?.clear()?.apply()
+        explicitUntimed.clear()
+        autoPrefs?.edit()?.clear()?.putInt("_version", AUTO_VERSION)?.apply()
     }
 
     companion object {
+        /** Bump when the word list or timing rules change, so saved results are redone. */
+        private const val AUTO_VERSION = 2
+
         /**
          * "start-end,start-end" in ms; "a" marks a spot guessed from lyrics. The two instrumental
          * modes are stored as a prefix ("@inst;" / "@instbeep;") so older versions and the cloud
@@ -218,6 +242,7 @@ class CensorEngine(
     private val handler = Handler(Looper.getMainLooper())
     private var running = false
     private var lastKey: String? = null
+    private var skippedKey: String? = null
 
     private val tick = object : Runnable {
         override fun run() {
@@ -247,6 +272,14 @@ class CensorEngine(
             state.useNext = false
         }
         state.current = key?.let { editFor(it) }
+        // Clean mode, "skip songs it can't clean": move on from a song that swears with no timings.
+        if (key != null && settings.autoClean.value && settings.skipUncleanable.value &&
+            store.get(key) == null && store.cantClean(key) && p.hasNextMediaItem() && skippedKey != key
+        ) {
+            skippedKey = key
+            p.seekToNextMediaItem()
+            return
+        }
         val nextIndex = p.nextMediaItemIndex
         state.next = if (nextIndex != androidx.media3.common.C.INDEX_UNSET && nextIndex < p.mediaItemCount) {
             editFor(p.getMediaItemAt(nextIndex).mediaId)

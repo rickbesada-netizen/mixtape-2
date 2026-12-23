@@ -70,6 +70,14 @@ class Settings(context: Context) {
         _hideAdultCovers.value = v
     }
 
+    private val _skipUncleanable = MutableStateFlow(prefs.getBoolean("skip_uncleanable", false))
+    /** Clean mode: skip songs that swear when there's no way to tell where (no timed lyrics). */
+    val skipUncleanable: StateFlow<Boolean> = _skipUncleanable.asStateFlow()
+    fun setSkipUncleanable(v: Boolean) {
+        prefs.edit().putBoolean("skip_uncleanable", v).apply()
+        _skipUncleanable.value = v
+    }
+
     private val _autoClean = MutableStateFlow(prefs.getBoolean("auto_clean", false))
     /** Clean mode: every song is cleaned as it plays, using its time-synced lyrics to find the swear words. */
     val autoClean: StateFlow<Boolean> = _autoClean.asStateFlow()
