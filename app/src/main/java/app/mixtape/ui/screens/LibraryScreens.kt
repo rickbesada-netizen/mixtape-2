@@ -429,6 +429,11 @@ private fun PlaylistScreenContent(playlistId: Long, onBack: () -> Unit, startDow
                         },
                     )
                 },
+                onDelete = { picked ->
+                    scope.launch { picked.forEach { container.library.removeFromPlaylist(playlistId, it.key) } }
+                    Toast.makeText(context, "Removed ${picked.size} from ${playlist?.name ?: "the playlist"}", Toast.LENGTH_SHORT).show()
+                },
+                deleteWhat = playlist?.name ?: "this playlist",
             )
         }
     }
@@ -516,6 +521,11 @@ fun SmartListScreen(kind: String, onBack: () -> Unit) {
                         FilledTonalButton(onClick = { actions.addAllToPlaylist(shown) }) { Text("Add to playlist") }
                     }
                 },
+                // Liked songs: pick songs and un-like them in one go.
+                onDelete = if (kind == "recent") null else { picked ->
+                    scope.launch { picked.forEach { container.library.setLiked(it, false) } }
+                },
+                deleteWhat = "Liked songs",
             )
         }
     }

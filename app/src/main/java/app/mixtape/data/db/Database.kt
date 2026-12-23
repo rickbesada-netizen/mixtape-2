@@ -156,6 +156,40 @@ data class HistoryEntity(
     val syncId: String? = null,
 )
 
+/**
+ * Who a song is really by, worked out in the background (Deezer's catalogue, else the title).
+ * Uploads of the same song from different channels share a [canonicalId], so charts count them
+ * as one song, under the real artist rather than the channel that uploaded it.
+ */
+@Entity(tableName = "song_meta", indices = [Index("canonicalId")])
+data class SongMetaEntity(
+    @PrimaryKey val trackKey: String,
+    val canonicalId: String,
+    val artist: String,
+    val title: String,
+    val artistImage: String?,
+    /** Found in Deezer's catalogue (true), or only worked out from the title (false). */
+    val matched: Boolean,
+    val checkedAt: Long,
+)
+
+@Dao
+interface SongMetaDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun put(m: SongMetaEntity)
+
+    /** Played songs not identified yet, or not found last time and worth another try. */
+    @Query(
+        "SELECT t.* FROM tracks t WHERE t.trackKey IN (SELECT DISTINCT trackKey FROM history) " +
+            "AND t.source != 'ytv' AND t.trackKey NOT IN " +
+            "(SELECT trackKey FROM song_meta WHERE matched = 1 OR checkedAt > :retryBefore) LIMIT :limit"
+    )
+    suspend fun needsCheck(retryBefore: Long, limit: Int): List<TrackEntity>
+
+    @Query("SELECT COUNT(*) FROM song_meta")
+    fun countFlow(): Flow<Int>
+}
+
 /** One time you opened a video (every watch counts), for your video charts. */
 @Entity(tableName = "video_plays", indices = [Index("watchedAt"), Index("videoId"), Index(value = ["syncId"], unique = true)])
 data class VideoPlayEntity(
@@ -424,14 +458,28 @@ interface HistoryDao {
 
     // ------------------------------------------------------------------ charts (your top stuff)
 
-    /** Artists you played most between [from] and [to]. */
+    /**
+     * Your top songs between [from] and [to]. Copies of the same song (other channels, other
+     * sources) count as one; [ChartSong.metaArtist] / [ChartSong.metaTitle] are who it's really by.
+     */
     @Query(
-        "SELECT COALESCE(t.customArtist, t.artist) AS name, COUNT(*) AS plays, " +
-            "COUNT(DISTINCT h.trackKey) AS songs, MAX(t.artworkUrl) AS artworkUrl, " +
-            "SUM(t.durationSec) AS seconds " +
-            "FROM history h INNER JOIN tracks t ON t.trackKey = h.trackKey " +
-            "WHERE h.playedAt >= :from AND h.playedAt < :to AND t.source != 'ytv' AND COALESCE(t.customArtist, t.artist) != '' " +
-            "GROUP BY COALESCE(t.customArtist, t.artist) COLLATE NOCASE ORDER BY plays DESC LIMIT :limit"
+        "SELECT t.*, COUNT(*) AS plays, COALESCE(m.canonicalId, h.trackKey) AS songId, " +
+            "m.artist AS metaArtist, m.title AS metaTitle FROM history h " +
+            "INNER JOIN tracks t ON t.trackKey = h.trackKey LEFT JOIN song_meta m ON m.trackKey = h.trackKey " +
+            "WHERE h.playedAt >= :from AND h.playedAt < :to AND t.source != 'ytv' " +
+            "GROUP BY COALESCE(m.canonicalId, h.trackKey) ORDER BY plays DESC LIMIT :limit"
+    )
+    suspend fun topSongs(from: Long, to: Long, limit: Int): List<ChartSong>
+
+    /** Artists you played most between [from] and [to], by who really made the song. */
+    @Query(
+        "SELECT COALESCE(t.customArtist, m.artist, t.artist) AS name, COUNT(*) AS plays, " +
+            "COUNT(DISTINCT COALESCE(m.canonicalId, h.trackKey)) AS songs, " +
+            "COALESCE(MAX(m.artistImage), MAX(t.artworkUrl)) AS artworkUrl, SUM(t.durationSec) AS seconds " +
+            "FROM history h INNER JOIN tracks t ON t.trackKey = h.trackKey LEFT JOIN song_meta m ON m.trackKey = h.trackKey " +
+            "WHERE h.playedAt >= :from AND h.playedAt < :to AND t.source != 'ytv' " +
+            "AND COALESCE(t.customArtist, m.artist, t.artist) != '' " +
+            "GROUP BY COALESCE(t.customArtist, m.artist, t.artist) COLLATE NOCASE ORDER BY plays DESC LIMIT :limit"
     )
     suspend fun topArtists(from: Long, to: Long, limit: Int): List<ArtistPlays>
 
@@ -446,10 +494,10 @@ interface HistoryDao {
 
     /** Totals for a period: plays, different songs, different artists, seconds listened. */
     @Query(
-        "SELECT COUNT(*) AS plays, COUNT(DISTINCT h.trackKey) AS songs, " +
-            "COUNT(DISTINCT COALESCE(t.customArtist, t.artist)) AS artists, " +
+        "SELECT COUNT(*) AS plays, COUNT(DISTINCT COALESCE(m.canonicalId, h.trackKey)) AS songs, " +
+            "COUNT(DISTINCT LOWER(COALESCE(t.customArtist, m.artist, t.artist))) AS artists, " +
             "COALESCE(SUM(t.durationSec), 0) AS seconds FROM history h " +
-            "INNER JOIN tracks t ON t.trackKey = h.trackKey " +
+            "INNER JOIN tracks t ON t.trackKey = h.trackKey LEFT JOIN song_meta m ON m.trackKey = h.trackKey " +
             "WHERE h.playedAt >= :from AND h.playedAt < :to AND t.source != 'ytv'"
     )
     suspend fun totals(from: Long, to: Long): ListenTotals
@@ -478,6 +526,14 @@ interface HistoryDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(rows: List<HistoryEntity>)
 }
+
+data class ChartSong(
+    @Embedded val track: TrackEntity,
+    val plays: Int,
+    val songId: String,
+    val metaArtist: String?,
+    val metaTitle: String?,
+)
 
 data class ArtistPlays(val name: String, val plays: Int, val songs: Int, val artworkUrl: String?, val seconds: Long)
 
@@ -623,9 +679,9 @@ interface CensorDao {
     entities = [
         TrackEntity::class, PlaylistEntity::class, PlaylistTrackEntity::class,
         DownloadEntity::class, MatchEntity::class, HistoryEntity::class,
-        SubscriptionEntity::class, CensorEntity::class, VideoPlayEntity::class,
+        SubscriptionEntity::class, CensorEntity::class, VideoPlayEntity::class, SongMetaEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -637,6 +693,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun subscriptions(): SubscriptionDao
     abstract fun censor(): CensorDao
     abstract fun videoPlays(): VideoPlayDao
+    abstract fun songMeta(): SongMetaDao
 
     companion object {
         /** v2: playlists get a cloud sync id and an updated-at time. Keeps everyone's library. */
@@ -700,9 +757,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v8: who each played song is really by, so charts use real artists and merge copies. */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `song_meta` (`trackKey` TEXT NOT NULL, `canonicalId` TEXT NOT NULL, " +
+                        "`artist` TEXT NOT NULL, `title` TEXT NOT NULL, `artistImage` TEXT, `matched` INTEGER NOT NULL, " +
+                        "`checkedAt` INTEGER NOT NULL, PRIMARY KEY(`trackKey`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_song_meta_canonicalId` ON `song_meta` (`canonicalId`)")
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "mixtape.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
     }
