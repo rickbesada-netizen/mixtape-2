@@ -277,9 +277,25 @@ fun SettingsScreen() {
                 )
             }
         }
+        if (autoClean) {
+            val skipUnclean by container.settings.skipUncleanable.collectAsStateWithLifecycle()
+            ListItem(
+                headlineContent = { Text("Skip songs it can't clean") },
+                supportingContent = {
+                    Text("Some songs swear but their lyrics have no timings, so there's no way to know where. Skip those instead of playing them uncut.")
+                },
+                trailingContent = { Switch(checked = skipUnclean, onCheckedChange = { container.settings.setSkipUncleanable(it) }) },
+            )
+        }
         Text(
-            "\"Clean version\" on a playlist already catches common swear words and slurs. Add any other words " +
-                "you don't want, separated by commas.",
+            "Your own words to bleep",
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+        )
+        Text(
+            "Clean mode and \"Clean version\" already catch common swear words, slurs and starred-out words " +
+                "(f**k, sh*t). Add any other words you don't want to hear, separated by commas. Each one also " +
+                "catches its endings (\"hate\" catches \"hater\", \"hates\").",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp),
@@ -287,7 +303,8 @@ fun SettingsScreen() {
         OutlinedTextField(
             value = words,
             onValueChange = { words = it },
-            label = { Text("Extra words to filter") },
+            label = { Text("Words to bleep, e.g. drugs, kill, weed") },
+            minLines = 2,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         )
         if (words != savedWords) {
@@ -295,7 +312,7 @@ fun SettingsScreen() {
                 onClick = {
                     container.settings.setCleanWords(words.trim())
                     container.censor.clearAuto()
-                    Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Saved. Songs will be re-checked for these words as they play.", Toast.LENGTH_LONG).show()
                 },
                 modifier = Modifier.padding(horizontal = 8.dp),
             ) { Text("Save words") }

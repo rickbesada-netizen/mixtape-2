@@ -25,6 +25,8 @@ data class Lyrics(
     /** Empty if the song only has plain lyrics. */
     val synced: List<LyricLine>,
     val instrumental: Boolean,
+    /** Length of the version these lyrics are timed to (0 = unknown). */
+    val durationSec: Double = 0.0,
 )
 
 /** Lyrics from LRCLIB (lrclib.net), a free, open lyrics database with time-synced lyrics. */
@@ -56,7 +58,7 @@ class LyricsClient(private val http: OkHttpClient) {
             val synced = syncedText?.let { parseLrc(it) } ?: emptyList()
             val plain = best.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
                 ?: synced.joinToString("\n") { it.text }
-            if (plain.isNotBlank()) return@withContext Lyrics(plain, synced, false)
+            if (plain.isNotBlank()) return@withContext Lyrics(plain, synced, false, best.optDouble("duration", 0.0))
         }
         null
     }
@@ -72,9 +74,11 @@ class LyricsClient(private val http: OkHttpClient) {
             val overlap = want.intersect(got).size.toDouble() / want.size
             if (overlap < 0.6) continue
             val d = o.optDouble("duration", 0.0)
-            val durOk = durationSec <= 0 || d <= 0 || abs(d - durationSec) <= 8
+            // The same length means the same version, so the timings line up with what you hear.
+            val diff = if (durationSec <= 0 || d <= 0) 99.0 else abs(d - durationSec)
+            val durScore = when { diff <= 2 -> 1.0; diff <= 5 -> 0.7; diff <= 10 -> 0.4; else -> 0.0 }
             val synced = o.optString("syncedLyrics").let { it.isNotBlank() && it != "null" }
-            val score = overlap + (if (durOk) 0.5 else 0.0) + (if (synced) 0.1 else 0.0)
+            val score = overlap + durScore + (if (synced) 0.3 else 0.0)
             if (score > bestScore) { bestScore = score; best = o }
         }
         return best

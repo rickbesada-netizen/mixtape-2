@@ -213,17 +213,23 @@ class CleanConverter(
             "acoustic", "mashup", "bass boosted",
         )
 
-        /** Common swear words, sexual terms and slurs, with their usual endings. */
+        /**
+         * Common swear words, sexual terms and slurs, with their usual spellings and endings, and
+         * inside longer words ("muthafucka", "bullshit", "sonofabitch").
+         */
         private val BUILT_IN = listOf(
-            "f+u+c+k\\w*", "\\w*fucker\\w*", "motherf\\w*", "fck\\w*", "fuk\\w*", "fuq\\w*",
-            "sh+i+t+\\w*", "bullshit\\w*", "shitt\\w*",
-            "bitch\\w*", "biatch\\w*",
-            "cunt\\w*", "dick(s|head\\w*)?", "cock(s|sucker\\w*)?", "puss(y|ies)", "asshole\\w*", "ass(es)?", "dumbass\\w*", "jackass\\w*",
-            "bastard\\w*", "whore\\w*", "slut\\w*", "hoes?", "thots?", "twat\\w*", "wank\\w*", "tits?", "titties",
-            "n[i1]gg(a|as|az|er|ers|uh)", "f[a@]g(s|got\\w*)?", "retard\\w*",
-            "porn\\w*", "cum(ming|shot)?", "blowjob\\w*", "dildo\\w*", "horny",
-            // Lyrics sites often star words out; the song itself still says them.
-            "[fsbcn]\\*+[a-z]*",
+            "\\w*f+u+c+k+\\w*", "\\w*f+u+k+\\w*", "\\w*fck\\w*", "\\w*phuck\\w*", "fuq\\w*", "effin\\w*",
+            "motherf\\w*", "mothaf\\w*", "muthaf\\w*", "mofo\\w*", "mf", "mfs", "wtf", "stfu", "gtfo",
+            "\\w*sh+i+t+\\w*", "\\w*sh[i1]t\\w*", "shyt\\w*", "\\w*b+i+t+c+h+\\w*", "biatch\\w*",
+            "cunt\\w*", "dick(s|head\\w*|in)?", "cock(s|sucker\\w*)?", "puss(y|ies)", "punani", "coochie",
+            "\\w*asshole\\w*", "ass(es)?", "\\w*dumbass\\w*", "\\w*jackass\\w*", "badass\\w*", "arse(hole)?s?",
+            "bastard\\w*", "whore\\w*", "slut\\w*", "hoes?", "thots?", "skank\\w*", "twat\\w*", "wank\\w*",
+            "tits?", "titties", "boob(s|ies)?", "prick\\w*", "douche\\w*", "bollocks", "bugger\\w*",
+            "\\w*damn\\w*", "dammit", "piss\\w*",
+            "\\w*n[i1]gg\\w*", "\\w*n[i1]g{1,2}a\\w*", "f[a@]g(s|got\\w*)?", "retard\\w*", "chink\\w*",
+            "porn\\w*", "cum(ming|shot)?", "jizz\\w*", "blowjob\\w*", "dildo\\w*", "horny", "deepthroat\\w*",
+            // Lyrics sites often star words out ("f**k", "sh*t", "n***a"); the song itself still says them.
+            "[\\p{L}*]*\\*+[\\p{L}*]*",
         )
 
         /** Built-in list plus your own words (comma or new-line separated). */
