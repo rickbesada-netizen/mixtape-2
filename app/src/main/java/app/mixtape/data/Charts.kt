@@ -91,6 +91,9 @@ class ChartsRepository(private val db: AppDatabase) {
     private val videos = db.videoPlays()
 
     fun musicChanges() = history.countFlow()
+
+    /** Changes as songs get identified in the background (real artists, merged copies). */
+    fun identityChanges() = db.songMeta().countFlow()
     fun videoChanges() = videos.countFlow()
 
     suspend fun music(period: ChartPeriod, offset: Int, limit: Int = 50): MusicChart = withContext(Dispatchers.IO) {
@@ -99,14 +102,14 @@ class ChartsRepository(private val db: AppDatabase) {
         val prev = if (period == ChartPeriod.ALL) null else ChartRanges.of(period, offset + 1, first)
         coroutineScope {
             val totals = async { history.totals(range.from, range.to) }
-            val songs = async { history.playCounts(range.from, range.to, limit) }
-            val before = async { prev?.let { history.playCounts(it.from, it.to, 200) } }
+            val songs = async { history.topSongs(range.from, range.to, limit) }
+            val before = async { prev?.let { history.topSongs(it.from, it.to, 200) } }
             val prevTotals = async { prev?.let { history.totals(it.from, it.to).plays } }
             val artists = async { history.topArtists(range.from, range.to, 30) }
             val playlists = async { history.topPlaylists(range.from, range.to, 20) }
             val times = async { history.playTimes(range.from, range.to) }
 
-            val prevRank = before.await()?.withIndex()?.associate { (i, tp) -> tp.track.trackKey to i + 1 }
+            val prevRank = before.await()?.withIndex()?.associate { (i, tp) -> tp.songId to i + 1 }
             MusicChart(
                 range = range,
                 totals = totals.await(),
@@ -115,7 +118,7 @@ class ChartsRepository(private val db: AppDatabase) {
                     .filter { it.track.source != app.mixtape.core.model.SourceType.YOUTUBE_VIDEO.prefix }
                     .mapIndexed { i, tp ->
                         val rank = i + 1
-                        val was = prevRank?.get(tp.track.trackKey)
+                        val was = prevRank?.get(tp.songId)
                         val move = when {
                             prevRank == null -> RankMove.Same
                             was == null -> RankMove.New
@@ -123,7 +126,12 @@ class ChartsRepository(private val db: AppDatabase) {
                             was < rank -> RankMove.Down(rank - was)
                             else -> RankMove.Same
                         }
-                        RankedTrack(tp.track.toTrack(), tp.plays, rank, move)
+                        // Show who it's really by (not the channel that uploaded it), unless you renamed it.
+                        val base = tp.track.toTrack()
+                        val shown = if (base.originalTitle == null && base.originalArtist == null && tp.metaArtist != null) {
+                            base.copy(title = tp.metaTitle ?: base.title, artist = tp.metaArtist)
+                        } else base
+                        RankedTrack(shown, tp.plays, rank, move)
                     },
                 artists = artists.await(),
                 playlists = playlists.await(),

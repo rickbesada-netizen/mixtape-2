@@ -95,18 +95,22 @@ fun ChartsScreen(
 
     // Bring in what you've played on your other phones (same account).
     LaunchedEffect(Unit) { container.cloud.syncSoon() }
+    // Newly played songs get their real artist worked out (and duplicates merged).
+    LaunchedEffect(Unit) { container.songIds.runSoon() }
 
     // Refresh the charts as new songs / videos are played.
     val musicChangesFlow = remember { container.charts.musicChanges() }
     val videoChangesFlow = remember { container.charts.videoChanges() }
     val musicChanges by musicChangesFlow.collectAsStateWithLifecycle(0)
     val videoChanges by videoChangesFlow.collectAsStateWithLifecycle(0)
+    val identityFlow = remember { container.charts.identityChanges() }
+    val identified by identityFlow.collectAsStateWithLifecycle(0)
 
     var music by remember { mutableStateOf<MusicChart?>(null) }
     var video by remember { mutableStateOf<VideoChart?>(null) }
     var loading by remember { mutableStateOf(true) }
 
-    LaunchedEffect(videos, period, offset, if (videos) videoChanges else musicChanges) {
+    LaunchedEffect(videos, period, offset, if (videos) videoChanges else musicChanges, if (videos) 0 else identified / 25) {
         loading = true
         if (videos) video = runCatching { container.charts.videos(period, offset) }.getOrNull()
         else music = runCatching { container.charts.music(period, offset) }.getOrNull()

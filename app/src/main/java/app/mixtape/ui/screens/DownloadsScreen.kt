@@ -118,6 +118,29 @@ fun DownloadsScreen(openVideo: (String) -> Unit, openPlaylist: (Long) -> Unit) {
     val totalBytes = allDone.sumOf { it.download.bytesTotal }
 
     var view by rememberSaveable { mutableStateOf(DownloadsView.PLAYLISTS.name) }
+
+    // Picking downloaded songs to delete ("Select to delete", or long-press a song).
+
+    var picking by remember { mutableStateOf(false) }
+
+    var picked by remember { mutableStateOf(emptySet<String>()) }
+
+    var confirmDeletePicked by remember { mutableStateOf(false) }
+    if (confirmDeletePicked) {
+        val n = picked.size
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmDeletePicked = false },
+            title = { Text("Delete $n ${if (n == 1) "download" else "downloads"}?") },
+            text = { Text("They're removed from this phone. They stay in your playlists and can be downloaded again.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    picked.forEach { container.downloads.delete(it) }
+                    confirmDeletePicked = false; picking = false; picked = emptySet()
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeletePicked = false }) { Text("Cancel") } },
+        )
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var searchAll by rememberSaveable { mutableStateOf(false) }
     var showActive by rememberSaveable { mutableStateOf(false) }
@@ -175,8 +198,20 @@ fun DownloadsScreen(openVideo: (String) -> Unit, openPlaylist: (Long) -> Unit) {
                     DownloadsView.SONGS -> songs.size
                     DownloadsView.VIDEOS -> videos.size
                 }
-                FilterChip(selected = view == v.name, onClick = { view = v.name }, label = { Text("${v.label} ($count)") })
+                FilterChip(selected = view == v.name, onClick = { view = v.name; picking = false; picked = emptySet() }, label = { Text("${v.label} ($count)") })
             }
+        }
+        if (view == DownloadsView.SONGS.name && songs.isNotEmpty()) {
+            val allKeys = songs.map { it.download.trackKey }.toSet()
+            app.mixtape.ui.components.SelectionBar(
+                selecting = picking,
+                count = picked.intersect(allKeys).size,
+                total = allKeys.size,
+                onStart = { picking = true },
+                onSelectAll = { picked = if (picked.containsAll(allKeys)) emptySet() else allKeys },
+                onDelete = { if (picked.isNotEmpty()) confirmDeletePicked = true },
+                onCancel = { picking = false; picked = emptySet() },
+            )
         }
 
         LazyColumn(Modifier.fillMaxSize()) {
@@ -275,7 +310,11 @@ fun DownloadsScreen(openVideo: (String) -> Unit, openPlaylist: (Long) -> Unit) {
                                 modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
                             )
                         }
-                        songRows(looseSongs, liked, { list, i -> list.getOrNull(i)?.let { container.player.playThenSimilar(it) } }, container)
+                        songRows(
+                            looseSongs, liked, { list, i -> list.getOrNull(i)?.let { container.player.playThenSimilar(it) } }, container,
+                            picking = picking, picked = picked,
+                            onPick = { key -> picking = true; picked = if (key in picked) picked - key else picked + key },
+                        )
                     }
                 }
                 DownloadsView.SONGS -> {
@@ -297,7 +336,11 @@ fun DownloadsScreen(openVideo: (String) -> Unit, openPlaylist: (Long) -> Unit) {
                                 app.mixtape.ui.components.SongSortButton(songSort, { songSort = it }, defaultLabel = "Recently downloaded")
                             }
                         }
-                        songRows(sortedSongs, liked, { list, i -> list.getOrNull(i)?.let { container.player.playThenSimilar(it) } }, container)
+                        songRows(
+                            sortedSongs, liked, { list, i -> list.getOrNull(i)?.let { container.player.playThenSimilar(it) } }, container,
+                            picking = picking, picked = picked,
+                            onPick = { key -> picking = true; picked = if (key in picked) picked - key else picked + key },
+                        )
                     }
                 }
                 DownloadsView.VIDEOS -> {
@@ -433,6 +476,9 @@ private fun LazyListScope.songRows(
     liked: Set<String>,
     play: (List<Track>, Int) -> Unit,
     container: AppContainer,
+    picking: Boolean = false,
+    picked: Set<String> = emptySet(),
+    onPick: ((String) -> Unit)? = null,
 ) {
     val tracks = list.mapNotNull { it.track?.toTrack() }
     items(list.size, key = { i -> "s-" + list[i].download.trackKey }) { i ->
@@ -441,7 +487,13 @@ private fun LazyListScope.songRows(
             track = t,
             liked = t.key in liked,
             downloaded = true,
-            onClick = { play(tracks, tracks.indexOfFirst { it.key == t.key }.coerceAtLeast(0)) },
+            onClick = {
+                if (picking && onPick != null) onPick(t.key)
+                else play(tracks, tracks.indexOfFirst { it.key == t.key }.coerceAtLeast(0))
+            },
+            selecting = picking,
+            selected = t.key in picked,
+            onLongClick = onPick?.let { { it(t.key) } },
             extraMenu = { dismiss ->
                 androidx.compose.material3.DropdownMenuItem(
                     text = { Text("Delete download") },

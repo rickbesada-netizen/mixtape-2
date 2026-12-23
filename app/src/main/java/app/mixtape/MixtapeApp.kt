@@ -61,6 +61,7 @@ class MixtapeApp : Application(), coil.ImageLoaderFactory {
         DownloadController.createChannel(this)
 
         val c = container
+        c.songIds.runSoon() // real artists / merged copies for your charts
         c.youtubeSync // starts keeping YouTube and Mixtape in step
         c.library.onPlaylistDeleted = { syncId -> c.cloud.onPlaylistDeleted(syncId) }
         c.downloads.onDeleted = { key -> c.cloud.onDownloadDeleted(key) }
@@ -110,6 +111,9 @@ class AppContainer(context: Context) {
 
     /** Watch history (with resume positions) and Watch later. */
     val videoLibrary = app.mixtape.data.VideoLibrary(context, library, db.videoPlays())
+
+    /** Works out who played songs are really by, in the background, for your charts. */
+    val songIds = app.mixtape.data.SongIdentifier(http, db.songMeta())
 
     /** Your top songs, artists, playlists, videos and channels by day / week / month / quarter / year. */
     val charts = app.mixtape.data.ChartsRepository(db)

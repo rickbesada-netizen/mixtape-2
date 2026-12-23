@@ -33,6 +33,9 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -153,22 +156,33 @@ fun Artwork(url: String?, size: Int, modifier: Modifier = Modifier) {
 }
 
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 fun TrackRow(
     track: Track,
     liked: Boolean,
     downloaded: Boolean,
     onClick: () -> Unit,
     extraMenu: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
+    /** Picking songs to delete: a tick box instead of the like / menu buttons. */
+    selecting: Boolean = false,
+    selected: Boolean = false,
+    /** Long-press (starts picking songs, where the list supports it). */
+    onLongClick: (() -> Unit)? = null,
 ) {
     val actions = LocalTrackActions.current
     var menu by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else androidx.compose.ui.graphics.Color.Transparent)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selecting) {
+            androidx.compose.material3.Checkbox(checked = selected, onCheckedChange = { onClick() })
+            Spacer(Modifier.width(4.dp))
+        }
         Artwork(track.artworkUrl, 48)
         Spacer(Modifier.width(12.dp))
         val shown = remember(track) { track.display() }
@@ -215,14 +229,14 @@ fun TrackRow(
                 modifier = Modifier.size(18.dp),
             )
         }
-        IconButton(onClick = { actions.toggleLike(track, !liked) }) {
+        if (!selecting) IconButton(onClick = { actions.toggleLike(track, !liked) }) {
             Icon(
                 if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                 if (liked) "Unlike" else "Like",
                 tint = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Box {
+        if (!selecting) Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(
@@ -301,21 +315,112 @@ fun TrackList(
     extraMenu: (@Composable (Track, dismiss: () -> Unit) -> Unit)? = null,
     /** Overrides what tapping a row does (default: play the list from that row). */
     onItemClick: ((List<Track>, Int) -> Unit)? = null,
+    /**
+     * Lets you pick songs and delete them (e.g. remove from this playlist): a "Select" button,
+     * or long-press a song. [deleteWhat] finishes "Remove 3 songs from ___?".
+     */
+    onDelete: ((List<Track>) -> Unit)? = null,
+    deleteWhat: String = "this list",
 ) {
     val actions = LocalTrackActions.current
-    LazyColumn(modifier.fillMaxSize()) {
-        if (header != null) item { header() }
-        items(tracks.size, key = { i -> tracks[i].key + "#" + i }) { i ->
-            val t = tracks[i]
-            val rowMenu: (@Composable (() -> Unit) -> Unit)? =
-                if (extraMenu != null) { { dismiss -> extraMenu(t, dismiss) } } else null
-            TrackRow(
-                track = t,
-                liked = t.key in likedKeys,
-                downloaded = t.key in downloadedKeys,
-                onClick = { if (onItemClick != null) onItemClick(tracks, i) else actions.play(tracks, i) },
-                extraMenu = rowMenu,
+    var picked by remember { mutableStateOf(emptySet<String>()) }
+    var selecting by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+    // Songs that left the list drop out of the selection.
+    val keys = remember(tracks) { tracks.map { it.key }.toSet() }
+    val chosen = picked.intersect(keys)
+    fun toggle(t: Track) { picked = if (t.key in picked) picked - t.key else picked + t.key }
+
+    Column(modifier.fillMaxSize()) {
+        if (onDelete != null && tracks.isNotEmpty()) {
+            SelectionBar(
+                selecting = selecting,
+                count = chosen.size,
+                total = tracks.size,
+                onStart = { selecting = true },
+                onSelectAll = { picked = if (chosen.size == tracks.size) emptySet() else keys },
+                onDelete = { if (chosen.isNotEmpty()) confirm = true },
+                onCancel = { selecting = false; picked = emptySet() },
             )
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            if (header != null && !selecting) item { header() }
+            items(tracks.size, key = { i -> tracks[i].key + "#" + i }) { i ->
+                val t = tracks[i]
+                val rowMenu: (@Composable (() -> Unit) -> Unit)? =
+                    if (extraMenu != null) { { dismiss -> extraMenu(t, dismiss) } } else null
+                TrackRow(
+                    track = t,
+                    liked = t.key in likedKeys,
+                    downloaded = t.key in downloadedKeys,
+                    onClick = {
+                        when {
+                            selecting -> toggle(t)
+                            onItemClick != null -> onItemClick(tracks, i)
+                            else -> actions.play(tracks, i)
+                        }
+                    },
+                    extraMenu = rowMenu,
+                    selecting = selecting,
+                    selected = t.key in chosen,
+                    onLongClick = if (onDelete != null) { { selecting = true; toggle(t) } } else null,
+                )
+            }
+        }
+    }
+    if (confirm && onDelete != null) {
+        val n = chosen.size
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Remove $n ${if (n == 1) "song" else "songs"} from $deleteWhat?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDelete(tracks.filter { it.key in chosen })
+                    confirm = false; selecting = false; picked = emptySet()
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/**
+ * "Select" button above a song list; while picking songs, shows how many are ticked with
+ * Select all, Delete and Cancel.
+ */
+@Composable
+fun SelectionBar(
+    selecting: Boolean,
+    count: Int,
+    total: Int,
+    onStart: () -> Unit,
+    onSelectAll: () -> Unit,
+    onDelete: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!selecting) {
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onStart) {
+                Icon(Icons.Filled.Delete, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Select to delete")
+            }
+        } else {
+            IconButton(onClick = onCancel) { Icon(Icons.Filled.Close, "Cancel") }
+            Text("$count selected", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = onSelectAll) { Text(if (count == total) "None" else "All") }
+            androidx.compose.material3.Button(
+                onClick = onDelete,
+                enabled = count > 0,
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) {
+                Icon(Icons.Filled.Delete, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Delete")
+            }
         }
     }
 }
