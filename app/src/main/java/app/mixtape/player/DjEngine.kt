@@ -33,6 +33,13 @@ class DjEngine(
     private var active = false
     private var volume = 1f
 
+    private val tick = object : Runnable {
+        override fun run() {
+            update()
+            handler.postDelayed(this, 80)
+        }
+    }
+
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
@@ -57,13 +64,6 @@ class DjEngine(
             }
         }
         handler.post(tick)
-    }
-
-    private val tick = object : Runnable {
-        override fun run() {
-            update()
-            handler.postDelayed(this, 80)
-        }
     }
 
     private fun isDj(item: MediaItem?) = item?.mediaMetadata?.extras?.getBoolean(PlaybackService.EXTRA_DJ, false) == true
