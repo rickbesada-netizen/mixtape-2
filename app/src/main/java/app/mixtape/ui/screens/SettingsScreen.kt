@@ -257,6 +257,21 @@ fun SettingsScreen() {
             },
             trailingContent = { Switch(checked = hideCovers, onCheckedChange = { container.settings.setHideAdultCovers(it) }) },
         )
+        // DJ mode
+        val djVoice by container.settings.djVoice.collectAsStateWithLifecycle()
+        val djFade by container.settings.djFadeSec.collectAsStateWithLifecycle()
+        ListItem(
+            headlineContent = { Text("DJ voice") },
+            supportingContent = { Text("In DJ mode (Home), the DJ introduces songs, with the music turned down while it talks") },
+            trailingContent = { Switch(checked = djVoice, onCheckedChange = { container.settings.setDjVoice(it) }) },
+        )
+        Text("DJ fades between songs", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        androidx.compose.foundation.layout.Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+            listOf(0 to "Off", 3 to "3 s", 6 to "6 s", 10 to "10 s").forEach { (sec, label) ->
+                androidx.compose.material3.FilterChip(selected = djFade == sec, onClick = { container.settings.setDjFadeSec(sec) }, label = { Text(label) })
+            }
+        }
+        HorizontalDivider(Modifier.padding(top = 8.dp))
         ListItem(
             headlineContent = { Text("Clean mode") },
             supportingContent = {

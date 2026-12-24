@@ -502,6 +502,10 @@ interface HistoryDao {
     )
     suspend fun totals(from: Long, to: Long): ListenTotals
 
+    /** Songs played since [since] (DJ mode leaves these out, so the mix feels fresh). */
+    @Query("SELECT DISTINCT trackKey FROM history WHERE playedAt >= :since")
+    suspend fun playedSince(since: Long): List<String>
+
     /** Every play time in a period (for the "when you listen" chart). */
     @Query("SELECT playedAt FROM history WHERE playedAt >= :from AND playedAt < :to")
     suspend fun playTimes(from: Long, to: Long): List<Long>
