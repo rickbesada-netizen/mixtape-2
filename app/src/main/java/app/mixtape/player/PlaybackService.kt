@@ -43,6 +43,7 @@ class PlaybackService : MediaLibraryService() {
     private var session: MediaLibrarySession? = null
     private val car by lazy { CarLibrary(container) }
     private var countJob: kotlinx.coroutines.Job? = null
+    private var djEngine: DjEngine? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var exoPlayer: ExoPlayer
     private var castPlayer: CastPlayer? = null
@@ -114,6 +115,12 @@ class PlaybackService : MediaLibraryService() {
         }
         player.addListener(historyListener)
         exoPlayer = player
+
+        // DJ mode: fades between songs and the DJ voice.
+        djEngine = DjEngine(this, player, container.settings) { session?.player == null || session?.player === exoPlayer }
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { djEngine?.onTransition(mediaItem) }
+        })
 
         // Your clean edits: beep / mute the marked parts while songs play on the phone.
         censorEngine = CensorEngine(container.censor, container.settings, cleanState) { exoPlayer }.also { it.start() }
@@ -334,6 +341,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        djEngine?.release()
         censorEngine?.stop()
         castPlayer?.setSessionAvailabilityListener(null)
         castPlayer?.release()
@@ -351,6 +359,12 @@ class PlaybackService : MediaLibraryService() {
         /** Which of your playlists a queue item was started from (for "top playlists"). */
         const val EXTRA_PLAYLIST_ID = "playlistId"
 
+        /** Part of a DJ mix (fades between songs, the DJ voice). */
+        const val EXTRA_DJ = "dj"
+
+        /** What the DJ says as this song starts (empty = nothing). */
+        const val EXTRA_DJ_INTRO = "djIntro"
+
         fun buildPlayableItem(key: String, metadata: MediaMetadata, offline: Boolean): MediaItem {
             val isSoundCloud = SourceType.fromKey(key) == SourceType.SOUNDCLOUD
             val useHls = isSoundCloud && !offline
@@ -363,10 +377,14 @@ class PlaybackService : MediaLibraryService() {
         }
 
         /** What the UI sends to the session. */
-        fun controllerItem(track: Track, playlistId: Long? = null): MediaItem {
+        fun controllerItem(track: Track, playlistId: Long? = null, djIntro: String? = null): MediaItem {
             val extras = Bundle().apply {
                 putString("source", track.source.label)
                 if (playlistId != null && playlistId > 0) putLong(EXTRA_PLAYLIST_ID, playlistId)
+                if (djIntro != null) {
+                    putBoolean(EXTRA_DJ, true)
+                    putString(EXTRA_DJ_INTRO, djIntro)
+                }
             }
             val shown = track.display()
             val meta = MediaMetadata.Builder()

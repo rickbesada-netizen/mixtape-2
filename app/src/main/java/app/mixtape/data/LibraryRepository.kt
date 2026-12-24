@@ -9,6 +9,7 @@ import app.mixtape.data.db.PlaylistTrackEntity
 import app.mixtape.data.db.PlaylistWithCount
 import app.mixtape.data.db.TrackEntity
 import androidx.room.withTransaction
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -157,6 +158,20 @@ class LibraryRepository(private val db: AppDatabase) {
         val inSameLists = tracks.sharingPlaylistWith(seed.key).toHashSet()
         val sameList = downloaded.filter { it.key in inSameLists && it !in sameArtist }.shuffled()
         return (sameArtist.shuffled() + sameList).take(limit)
+    }
+
+    /**
+     * Songs for DJ mode to build on: what you've played most lately and your liked songs, without
+     * ones you've heard in the last day.
+     */
+    suspend fun djFavourites(): List<Track> {
+        val now = System.currentTimeMillis()
+        val justHeard = history.playedSince(now - 24L * 3600 * 1000).toHashSet()
+        val top = history.topSongs(now - 90L * 24 * 3600 * 1000, now + 1, 80).map { it.track.toTrack() }
+        val liked = runCatching { likedTracks().first() }.getOrDefault(emptyList())
+        return (top + liked.shuffled().take(80))
+            .filter { it.source != app.mixtape.core.model.SourceType.YOUTUBE_VIDEO && it.key !in justHeard }
+            .distinctBy { it.key }
     }
 
     suspend fun recordPlay(key: String, playlistId: Long? = null) {

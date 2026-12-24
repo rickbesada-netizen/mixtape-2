@@ -2,6 +2,7 @@ package app.mixtape.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -129,6 +130,9 @@ fun HomeScreen(openPlaylist: (Long) -> Unit, openSubscriptions: () -> Unit, open
                 }
             }
         }
+
+        // DJ mode: one tap for a non-stop mix with smooth fades and a DJ voice.
+        item(key = "dj") { DjCard() }
 
         // Like Spotify: your mixes and the charts first.
         items(topSections, key = { "top-" + it.id }) { section ->
@@ -314,6 +318,56 @@ private fun PlaylistRow(items: List<PlaylistWithCount>, open: (Long) -> Unit) {
                 ) { Icon(Icons.Filled.MusicNote, null) }
                 Text(p.playlist.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
                 Text("${p.trackCount} songs", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+
+/** Home's DJ card: start a mix of songs you love and new ones like them, with a DJ. */
+@Composable
+private fun DjCard() {
+    val container = LocalContainer.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val loading by container.player.djLoading.collectAsStateWithLifecycle()
+    val state by container.player.state.collectAsStateWithLifecycle()
+    val on = remember(state) { container.player.djPlaying() }
+    androidx.compose.material3.Card(
+        onClick = {
+            if (!loading) container.player.startDj(onEmpty = {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(context, "Play or like a few songs first, then the DJ knows what you love.", android.widget.Toast.LENGTH_LONG).show()
+                }
+            })
+        },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().background(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(androidx.compose.ui.graphics.Color(0xFF1DB954), androidx.compose.ui.graphics.Color(0xFF0E5E8C)),
+                ),
+            ).padding(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (on) "DJ is playing" else "DJ",
+                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                        color = androidx.compose.ui.graphics.Color.White,
+                    )
+                    Text(
+                        if (on) "Tap for a new mix" else "Songs you love and new ones like them, mixed non-stop, with a DJ",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
+                    )
+                }
+                if (loading) CircularProgressIndicator(Modifier.size(28.dp), color = androidx.compose.ui.graphics.Color.White, strokeWidth = 3.dp)
+                else Icon(
+                    Icons.Filled.PlayArrow, "Start DJ", tint = androidx.compose.ui.graphics.Color.White,
+                    modifier = Modifier.size(40.dp),
+                )
             }
         }
     }

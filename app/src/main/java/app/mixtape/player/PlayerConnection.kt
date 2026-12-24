@@ -9,6 +9,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.mixtape.core.model.Track
+import app.mixtape.core.model.display
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -237,6 +238,8 @@ class PlayerConnection(
      * ("Start radio").
      */
     private fun maybeAutoplay(c: MediaController, force: Boolean) {
+        // A DJ mix tops itself up with its own picks.
+        if (isDj(c.currentMediaItem)) { maybeDjRefill(c); return }
         if (!force && !settings.autoplay.value) return
         if (c.mediaItemCount == 0) return
         if (!force && c.repeatMode != Player.REPEAT_MODE_OFF) return
@@ -284,6 +287,108 @@ class PlayerConnection(
             } finally {
                 refresh()
             }
+        }
+    }
+
+    // ---- DJ mode ----
+
+    private val _djLoading = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** DJ mode is putting the first songs of a mix together. */
+    val djLoading: kotlinx.coroutines.flow.StateFlow<Boolean> = _djLoading
+    private var djJob: Job? = null
+    /** Songs already in this DJ session, so nothing repeats. */
+    private val djUsed = HashSet<String>()
+    private var djSegments = 0
+
+    private fun isDj(item: MediaItem?) = item?.mediaMetadata?.extras?.getBoolean(PlaybackService.EXTRA_DJ, false) == true
+
+    /** Whether a DJ mix is playing. */
+    fun djPlaying(): Boolean = isDj(controller?.currentMediaItem)
+
+    /**
+     * DJ mode: a non-stop mix of songs you love and new ones like them, in short runs of the same
+     * vibe, with the DJ introducing songs and smooth fades between them (done in [DjEngine]).
+     */
+    fun startDj(onEmpty: () -> Unit = {}) {
+        if (djJob?.isActive == true) return
+        radioJob?.cancel()
+        djUsed.clear()
+        djSegments = 0
+        djJob = scope.launch {
+            _djLoading.value = true
+            try {
+                val batch = buildDjBatch(first = true)
+                if (batch.isEmpty()) { onEmpty(); return@launch }
+                withController { c ->
+                    c.shuffleModeEnabled = false
+                    c.repeatMode = Player.REPEAT_MODE_OFF
+                    c.setMediaItems(batch, 0, 0)
+                    c.prepare()
+                    c.play()
+                }
+            } finally {
+                _djLoading.value = false
+            }
+        }
+    }
+
+    private fun maybeDjRefill(c: MediaController) {
+        val remaining = c.mediaItemCount - 1 - c.currentMediaItemIndex
+        if (remaining > 3 || djJob?.isActive == true) return
+        djJob = scope.launch {
+            val more = runCatching { buildDjBatch(first = false) }.getOrDefault(emptyList())
+            if (more.isNotEmpty()) controller?.addMediaItems(more)
+        }
+    }
+
+    /** Two runs of songs: each starts from one of your favourites, then songs with the same vibe. */
+    private suspend fun buildDjBatch(first: Boolean): List<MediaItem> {
+        val favourites = library.djFavourites().filter { it.key !in djUsed }.shuffled()
+        if (favourites.isEmpty()) return emptyList()
+        // Different artists for each run, so the mix moves around.
+        val seeds = favourites.distinctBy { it.artist.lowercase() }.take(2)
+        val out = mutableListOf<MediaItem>()
+        val recent = runCatching { library.recent().first().take(40) }.getOrDefault(emptyList())
+        for ((n, seed) in seeds.withIndex()) {
+            djUsed += seed.key
+            val similar = runCatching { radio.similarTo(seed, recent) }.getOrDefault(emptyList())
+                .ifEmpty { library.similarDownloaded(seed, djUsed) }
+                .filter { it.key !in djUsed }
+            // A run: your favourite, two like it, maybe another favourite by a similar artist, one more new one.
+            val friendsFav = favourites.firstOrNull { f -> f.key !in djUsed && f.key != seed.key && similar.any { it.artist.equals(f.artist, true) } }
+            val run = listOfNotNull(seed) + similar.take(2) + listOfNotNull(friendsFav) + similar.drop(2).take(1)
+            library.saveTracks(run)
+            for ((i, t) in run.withIndex()) {
+                djUsed += t.key
+                val isFav = t.key == seed.key || t.key == friendsFav?.key
+                val intro = djLine(t, isFav, firstOfMix = first && n == 0 && i == 0, runStart = i == 0, index = djSegments + i)
+                out += PlaybackService.controllerItem(t, djIntro = intro)
+            }
+            djSegments++
+        }
+        return out
+    }
+
+    /** What the DJ says before a song ("" = let the music play). Talks at the start of each run and now and then. */
+    private fun djLine(t: Track, favourite: Boolean, firstOfMix: Boolean, runStart: Boolean, index: Int): String {
+        val shown = t.display()
+        val song = "${shown.title}, by ${shown.artist}".trim().trimEnd(',')
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val time = when (hour) { in 5..11 -> "this morning"; in 12..16 -> "this afternoon"; in 17..21 -> "tonight"; else -> "late tonight" }
+        return when {
+            firstOfMix -> "Hey, it's your Mixtape DJ. I've put together a mix for you $time. Let's start with one you love: $song."
+            runStart && favourite -> listOf(
+                "Switching it up. Here's one you've had on repeat: $song.",
+                "Back to a favourite of yours: $song.",
+                "Let's change the vibe a little. $song.",
+                "You've been playing this one a lot. $song.",
+            )[index % 4]
+            !favourite && index % 3 == 1 -> listOf(
+                "Something new I think you'll like: $song.",
+                "Here's a fresh one in the same vibe: $song.",
+                "If you like that, try this. $song.",
+            )[index % 3]
+            else -> ""
         }
     }
 

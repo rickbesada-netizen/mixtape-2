@@ -70,6 +70,16 @@ class Settings(context: Context) {
         _hideAdultCovers.value = v
     }
 
+    private val _djVoice = MutableStateFlow(prefs.getBoolean("dj_voice", true))
+    /** DJ mode: the DJ voice introduces songs. */
+    val djVoice: StateFlow<Boolean> = _djVoice.asStateFlow()
+    fun setDjVoice(v: Boolean) { prefs.edit().putBoolean("dj_voice", v).apply(); _djVoice.value = v }
+
+    private val _djFadeSec = MutableStateFlow(prefs.getInt("dj_fade_sec", 6))
+    /** DJ mode: how many seconds songs fade into each other over (0 = no fades). */
+    val djFadeSec: StateFlow<Int> = _djFadeSec.asStateFlow()
+    fun setDjFadeSec(v: Int) { prefs.edit().putInt("dj_fade_sec", v).apply(); _djFadeSec.value = v }
+
     private val _skipUncleanable = MutableStateFlow(prefs.getBoolean("skip_uncleanable", false))
     /** Clean mode: skip songs that swear when there's no way to tell where (no timed lyrics). */
     val skipUncleanable: StateFlow<Boolean> = _skipUncleanable.asStateFlow()
