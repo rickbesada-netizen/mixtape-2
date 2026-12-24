@@ -262,8 +262,20 @@ fun SettingsScreen() {
         val djFade by container.settings.djFadeSec.collectAsStateWithLifecycle()
         ListItem(
             headlineContent = { Text("DJ voice") },
-            supportingContent = { Text("In DJ mode (Home), the DJ introduces songs, with the music turned down while it talks") },
+            supportingContent = { Text("In DJ mode (Home), the DJ shouts out a song now and then, with the music turned down while it talks") },
             trailingContent = { Switch(checked = djVoice, onCheckedChange = { container.settings.setDjVoice(it) }) },
+        )
+        val djPart by container.settings.djPartSec.collectAsStateWithLifecycle()
+        Text("DJ plays each song for", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        androidx.compose.foundation.layout.Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+            listOf(45 to "45 s", 60 to "1 min", 90 to "1.5 min", 0 to "Whole song").forEach { (sec, label) ->
+                androidx.compose.material3.FilterChip(selected = djPart == sec, onClick = { container.settings.setDjPartSec(sec) }, label = { Text(label) })
+            }
+        }
+        Text(
+            "Party style: each song starts at its best part (usually the chorus) and the DJ switches to the next one after that long.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp),
         )
         Text("DJ fades between songs", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         androidx.compose.foundation.layout.Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {

@@ -365,25 +365,48 @@ class PlaybackService : MediaLibraryService() {
         /** What the DJ says as this song starts (empty = nothing). */
         const val EXTRA_DJ_INTRO = "djIntro"
 
+        /** Party DJ: play only this part of the song (ms), then move on. */
+        const val EXTRA_DJ_START = "djStart"
+        const val EXTRA_DJ_END = "djEnd"
+
         fun buildPlayableItem(key: String, metadata: MediaMetadata, offline: Boolean): MediaItem {
             val isSoundCloud = SourceType.fromKey(key) == SourceType.SOUNDCLOUD
             val useHls = isSoundCloud && !offline
-            return MediaItem.Builder()
+            val b = MediaItem.Builder()
                 .setMediaId(key)
                 .setUri(TrackUri.of(key, hls = useHls))
                 .setMimeType(if (useHls) MimeTypes.APPLICATION_M3U8 else null)
                 .setMediaMetadata(metadata)
-                .build()
+            // Party DJ: just the best part of the song.
+            val ex = metadata.extras
+            val start = ex?.getLong(EXTRA_DJ_START, -1L) ?: -1L
+            val end = ex?.getLong(EXTRA_DJ_END, -1L) ?: -1L
+            if (start >= 0 && end > start) {
+                b.setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder().setStartPositionMs(start).setEndPositionMs(end).build()
+                )
+            }
+            return b.build()
         }
 
         /** What the UI sends to the session. */
-        fun controllerItem(track: Track, playlistId: Long? = null, djIntro: String? = null): MediaItem {
+        fun controllerItem(
+            track: Track,
+            playlistId: Long? = null,
+            djIntro: String? = null,
+            /** Party DJ: the part of the song to play (ms). */
+            djPart: Pair<Long, Long>? = null,
+        ): MediaItem {
             val extras = Bundle().apply {
                 putString("source", track.source.label)
                 if (playlistId != null && playlistId > 0) putLong(EXTRA_PLAYLIST_ID, playlistId)
                 if (djIntro != null) {
                     putBoolean(EXTRA_DJ, true)
                     putString(EXTRA_DJ_INTRO, djIntro)
+                }
+                if (djPart != null) {
+                    putLong(EXTRA_DJ_START, djPart.first)
+                    putLong(EXTRA_DJ_END, djPart.second)
                 }
             }
             val shown = track.display()

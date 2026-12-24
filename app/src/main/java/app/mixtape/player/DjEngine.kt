@@ -84,7 +84,9 @@ class DjEngine(
             active = true
             player.skipSilenceEnabled = true // no dead air between songs
         }
-        val fadeMs = settings.djFadeSec.value * 1000L
+        // Party DJ (best parts): quick mix-outs, and a fast fade-in since it starts mid-song.
+        val party = (player.currentMediaItem?.mediaMetadata?.extras?.getLong(PlaybackService.EXTRA_DJ_END, -1L) ?: -1L) > 0
+        val fadeMs = (settings.djFadeSec.value * 1000L).let { if (party) minOf(it, 3_000L) else it }
         val pos = player.currentPosition.coerceAtLeast(0)
         val dur = player.duration
         var target = 1f
@@ -95,7 +97,7 @@ class DjEngine(
                 if (left < fadeMs) target = min(target, max(0.08f, left.toFloat() / fadeMs))
             }
             // ...and bring the new one in gently.
-            val fadeIn = min(fadeMs, 3_000L)
+            val fadeIn = if (party) 900L else min(fadeMs, 3_000L)
             if (pos < fadeIn) target = min(target, 0.3f + 0.7f * pos / fadeIn)
         }
         if (speaking) target = min(target, 0.22f)

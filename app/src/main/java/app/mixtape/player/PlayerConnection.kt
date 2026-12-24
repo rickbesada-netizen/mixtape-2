@@ -13,6 +13,7 @@ import app.mixtape.core.model.display
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -56,6 +57,8 @@ class PlayerConnection(
     private val library: app.mixtape.data.LibraryRepository,
     private val radio: app.mixtape.source.RadioEngine,
     private val resume: app.mixtape.data.ResumeStore,
+    /** Finds songs' timed lyrics, so the party DJ can jump to the chorus. */
+    private val lyrics: app.mixtape.source.LyricsClient? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var controller: MediaController? = null
@@ -314,6 +317,7 @@ class PlayerConnection(
         radioJob?.cancel()
         djUsed.clear()
         djSegments = 0
+        djCount = 0
         djJob = scope.launch {
             _djLoading.value = true
             try {
@@ -341,53 +345,115 @@ class PlayerConnection(
         }
     }
 
-    /** Two runs of songs: each starts from one of your favourites, then songs with the same vibe. */
+    /**
+     * Runs of songs: each starts from one of your favourites, then songs with the same vibe.
+     * Party DJ (the default) plays each song's best part for about a minute and moves on;
+     * otherwise whole songs.
+     */
     private suspend fun buildDjBatch(first: Boolean): List<MediaItem> {
+        val partMs = settings.djPartSec.value * 1000L
+        val party = partMs > 0
         val favourites = library.djFavourites().filter { it.key !in djUsed }.shuffled()
         if (favourites.isEmpty()) return emptyList()
-        // Different artists for each run, so the mix moves around.
-        val seeds = favourites.distinctBy { it.artist.lowercase() }.take(2)
-        val out = mutableListOf<MediaItem>()
+        // Different artists for each run, so the mix moves around. Party mode goes through songs
+        // faster, so it plans more of them at once.
+        val seeds = favourites.distinctBy { it.artist.lowercase() }.take(if (party) 3 else 2)
         val recent = runCatching { library.recent().first().take(40) }.getOrDefault(emptyList())
-        for ((n, seed) in seeds.withIndex()) {
+        val runs = mutableListOf<Pair<List<Track>, Set<String>>>()
+        for (seed in seeds) {
             djUsed += seed.key
             val similar = runCatching { radio.similarTo(seed, recent) }.getOrDefault(emptyList())
                 .ifEmpty { library.similarDownloaded(seed, djUsed) }
                 .filter { it.key !in djUsed }
             // A run: your favourite, two like it, maybe another favourite by a similar artist, one more new one.
             val friendsFav = favourites.firstOrNull { f -> f.key !in djUsed && f.key != seed.key && similar.any { it.artist.equals(f.artist, true) } }
-            val run = listOfNotNull(seed) + similar.take(2) + listOfNotNull(friendsFav) + similar.drop(2).take(1)
-            library.saveTracks(run)
+            val run = (listOfNotNull(seed) + similar.take(2) + listOfNotNull(friendsFav) + similar.drop(2).take(1)).distinctBy { it.key }
+            djUsed += run.map { it.key }
+            runs += run to setOfNotNull(seed.key, friendsFav?.key)
+        }
+        val all = runs.flatMap { it.first }
+        library.saveTracks(all)
+        // Party DJ: find each song's best part (all at once, so it's quick).
+        val parts: Map<String, Pair<Long, Long>> = if (!party) emptyMap() else kotlinx.coroutines.coroutineScope {
+            all.map { t -> t.key to async { kotlinx.coroutines.withTimeoutOrNull(5_000) { bestPart(t, partMs) } ?: guessPart(t, partMs) } }
+                .associate { (k, d) -> k to d.await() }
+                .filterValues { it != null }.mapValues { it.value!! }
+        }
+        val out = mutableListOf<MediaItem>()
+        for ((n, pair) in runs.withIndex()) {
+            val (run, favs) = pair
             for ((i, t) in run.withIndex()) {
-                djUsed += t.key
-                val isFav = t.key == seed.key || t.key == friendsFav?.key
-                val intro = djLine(t, isFav, firstOfMix = first && n == 0 && i == 0, runStart = i == 0, index = djSegments + i)
-                out += PlaybackService.controllerItem(t, djIntro = intro)
+                val intro = djLine(t, t.key in favs, firstOfMix = first && n == 0 && i == 0, runStart = i == 0, party = party, count = djCount++)
+                out += PlaybackService.controllerItem(t, djIntro = intro, djPart = parts[t.key])
             }
             djSegments++
         }
         return out
     }
 
-    /** What the DJ says before a song ("" = let the music play). Talks at the start of each run and now and then. */
-    private fun djLine(t: Track, favourite: Boolean, firstOfMix: Boolean, runStart: Boolean, index: Int): String {
+    private var djCount = 0
+
+    /**
+     * The best bit of a song to play at a party: where the chorus first comes in (the lines
+     * repeated most in its timed lyrics), from just before it, for [lengthMs].
+     */
+    private suspend fun bestPart(t: Track, lengthMs: Long): Pair<Long, Long>? {
+        val dur = t.durationSec * 1000
+        if (dur in 1 until lengthMs + 20_000) return null // short song: play it all
+        val shown = t.display()
+        val found = lyrics?.find(shown.title, shown.artist, t.durationSec) ?: return guessPart(t, lengthMs)
+        val lines = found.synced.filter { it.text.isNotBlank() }
+        if (lines.size < 6) return guessPart(t, lengthMs)
+        fun norm(s: String) = s.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), "").trim()
+        val groups = lines.groupBy { norm(it.text) }.filterKeys { it.length >= 8 }
+        val top = groups.values.filter { it.size >= 2 }.maxOfOrNull { it.size } ?: return guessPart(t, lengthMs)
+        // The earliest time a most-repeated line is sung (after the intro): that's the chorus coming in.
+        val chorusAt = groups.values.filter { it.size == top }.flatten().map { it.startMs }.filter { it >= 15_000 }.minOrNull()
+            ?: return guessPart(t, lengthMs)
+        var start = (chorusAt - 2_000).coerceAtLeast(0)
+        if (dur > 0 && start + lengthMs > dur - 1_000) start = (dur - lengthMs - 1_000).coerceAtLeast(0)
+        return start to start + lengthMs
+    }
+
+    /** No lyrics to go on: skip the intro and play from about a quarter of the way in. */
+    private fun guessPart(t: Track, lengthMs: Long): Pair<Long, Long>? {
+        val dur = t.durationSec * 1000
+        if (dur <= 0 || dur < lengthMs + 20_000) return null
+        val start = (dur * 28 / 100).coerceIn(20_000L, (dur - lengthMs - 3_000).coerceAtLeast(20_000L))
+        return start to start + lengthMs
+    }
+
+    /**
+     * What the DJ says as a song starts ("" = let the music play). Party DJ: a short shout every
+     * few songs; whole songs: at the start of each run.
+     */
+    private fun djLine(t: Track, favourite: Boolean, firstOfMix: Boolean, runStart: Boolean, party: Boolean, count: Int): String {
         val shown = t.display()
         val song = "${shown.title}, by ${shown.artist}".trim().trimEnd(',')
         val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
         val time = when (hour) { in 5..11 -> "this morning"; in 12..16 -> "this afternoon"; in 17..21 -> "tonight"; else -> "late tonight" }
+        if (firstOfMix) {
+            return if (party) "It's your Mixtape DJ. Let's get this party started. $song!"
+            else "Hey, it's your Mixtape DJ. I've put together a mix for you $time. Let's start with one you love: $song."
+        }
+        if (party) {
+            if (count % 5 != 0) return ""
+            return listOf(
+                "Keep it going! $song.",
+                "Big one coming in. $song!",
+                "You know this one. $song!",
+                "Let's switch it up. $song.",
+                "Turn it up! $song.",
+                "Fresh one for you. $song.",
+            )[(count / 5) % 6]
+        }
         return when {
-            firstOfMix -> "Hey, it's your Mixtape DJ. I've put together a mix for you $time. Let's start with one you love: $song."
             runStart && favourite -> listOf(
                 "Switching it up. Here's one you've had on repeat: $song.",
                 "Back to a favourite of yours: $song.",
                 "Let's change the vibe a little. $song.",
                 "You've been playing this one a lot. $song.",
-            )[index % 4]
-            !favourite && index % 3 == 1 -> listOf(
-                "Something new I think you'll like: $song.",
-                "Here's a fresh one in the same vibe: $song.",
-                "If you like that, try this. $song.",
-            )[index % 3]
+            )[count % 4]
             else -> ""
         }
     }

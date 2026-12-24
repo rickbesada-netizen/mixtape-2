@@ -171,7 +171,7 @@ class AppContainer(context: Context) {
     /** "Remember my place" playlists. */
     val resume = ResumeStore(context, library)
 
-    val player = PlayerConnection(context, settings, library, radio, resume)
+    val player = PlayerConnection(context, settings, library, radio, resume, lyrics)
 
     val playlistSync = PlaylistSync(context, library, db.playlists(), links, spotify, spotifyAuth, downloads, settings)
 
