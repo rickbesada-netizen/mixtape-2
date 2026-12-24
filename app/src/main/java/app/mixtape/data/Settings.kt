@@ -75,6 +75,11 @@ class Settings(context: Context) {
     val djVoice: StateFlow<Boolean> = _djVoice.asStateFlow()
     fun setDjVoice(v: Boolean) { prefs.edit().putBoolean("dj_voice", v).apply(); _djVoice.value = v }
 
+    private val _djPartSec = MutableStateFlow(prefs.getInt("dj_part_sec", 60))
+    /** DJ mode: seconds of each song's best part before switching, like a party DJ (0 = whole songs). */
+    val djPartSec: StateFlow<Int> = _djPartSec.asStateFlow()
+    fun setDjPartSec(v: Int) { prefs.edit().putInt("dj_part_sec", v).apply(); _djPartSec.value = v }
+
     private val _djFadeSec = MutableStateFlow(prefs.getInt("dj_fade_sec", 6))
     /** DJ mode: how many seconds songs fade into each other over (0 = no fades). */
     val djFadeSec: StateFlow<Int> = _djFadeSec.asStateFlow()
