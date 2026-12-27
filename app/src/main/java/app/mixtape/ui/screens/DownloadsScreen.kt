@@ -2,6 +2,7 @@ package app.mixtape.ui.screens
 
 import android.widget.Toast
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -126,17 +127,46 @@ fun DownloadsScreen(openVideo: (String) -> Unit, openPlaylist: (Long) -> Unit) {
     var picked by remember { mutableStateOf(emptySet<String>()) }
 
     var confirmDeletePicked by remember { mutableStateOf(false) }
+    /** Downloaded playlists ticked for deleting (Playlists tab). */
+    var pickedLists by remember { mutableStateOf(emptySet<Long>()) }
     if (confirmDeletePicked) {
         val n = picked.size
+        val lists = pickedLists.size
+        val what = listOfNotNull(
+            lists.takeIf { it > 0 }?.let { "$it ${if (it == 1) "playlist" else "playlists"}" },
+            n.takeIf { it > 0 }?.let { "$it ${if (it == 1) "song" else "songs"}" },
+        ).joinToString(" and ")
+        fun finish() { confirmDeletePicked = false; picking = false; picked = emptySet(); pickedLists = emptySet() }
+        /** Deletes the ticked songs' files, and the files of the ticked playlists' songs (unless another kept playlist has them). */
+        fun deleteFiles(alsoPlaylists: Boolean) {
+            val songKeys = picked
+            val listIds = pickedLists
+            scope.launch {
+                val keep = downloadedPlaylists.filter { it.playlist.id !in listIds }
+                    .flatMap { container.library.playlistTracksOnce(it.playlist.id) }.map { it.key }.toHashSet()
+                val fromLists = listIds.flatMap { container.library.playlistTracksOnce(it) }.map { it.key }.filter { it !in keep }
+                (songKeys + fromLists).toSet().forEach { container.downloads.delete(it) }
+                if (alsoPlaylists) listIds.forEach { container.library.deletePlaylist(it) }
+            }
+            finish()
+        }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmDeletePicked = false },
-            title = { Text("Delete $n ${if (n == 1) "download" else "downloads"}?") },
-            text = { Text("They're removed from this phone. They stay in your playlists and can be downloaded again.") },
+            title = { Text("Delete $what?") },
+            text = {
+                Text(
+                    if (lists > 0) "\"Remove downloads\" frees up space and keeps the playlists, so you can download them again. " +
+                        "\"Delete playlists\" removes the playlists as well."
+                    else "They're removed from this phone. They stay in your playlists and can be downloaded again."
+                )
+            },
             confirmButton = {
-                TextButton(onClick = {
-                    picked.forEach { container.downloads.delete(it) }
-                    confirmDeletePicked = false; picking = false; picked = emptySet()
-                }) { Text("Delete") }
+                Row {
+                    if (lists > 0) TextButton(onClick = { deleteFiles(alsoPlaylists = true) }) {
+                        Text("Delete playlists", color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(onClick = { deleteFiles(alsoPlaylists = false) }) { Text(if (lists > 0) "Remove downloads" else "Delete") }
+                }
             },
             dismissButton = { TextButton(onClick = { confirmDeletePicked = false }) { Text("Cancel") } },
         )
@@ -198,8 +228,25 @@ fun DownloadsScreen(openVideo: (String) -> Unit, openPlaylist: (Long) -> Unit) {
                     DownloadsView.SONGS -> songs.size
                     DownloadsView.VIDEOS -> videos.size
                 }
-                FilterChip(selected = view == v.name, onClick = { view = v.name; picking = false; picked = emptySet() }, label = { Text("${v.label} ($count)") })
+                FilterChip(selected = view == v.name, onClick = { view = v.name; picking = false; picked = emptySet(); pickedLists = emptySet() }, label = { Text("${v.label} ($count)") })
             }
+        }
+        if (view == DownloadsView.PLAYLISTS.name && (downloadedPlaylists.isNotEmpty() || looseSongs.isNotEmpty())) {
+            val listIds = downloadedPlaylists.map { it.playlist.id }.toSet()
+            val looseKeys = looseSongs.map { it.download.trackKey }.toSet()
+            val count = pickedLists.intersect(listIds).size + picked.intersect(looseKeys).size
+            val allPicked = pickedLists.containsAll(listIds) && picked.containsAll(looseKeys)
+            app.mixtape.ui.components.SelectionBar(
+                selecting = picking,
+                count = count,
+                total = listIds.size + looseKeys.size,
+                onStart = { picking = true; mixMode = false },
+                onSelectAll = {
+                    if (allPicked) { pickedLists = emptySet(); picked = emptySet() } else { pickedLists = listIds; picked = looseKeys }
+                },
+                onDelete = { if (count > 0) confirmDeletePicked = true },
+                onCancel = { picking = false; picked = emptySet(); pickedLists = emptySet() },
+            )
         }
         if (view == DownloadsView.SONGS.name && songs.isNotEmpty()) {
             val allKeys = songs.map { it.download.trackKey }.toSet()
@@ -246,7 +293,7 @@ fun DownloadsScreen(openVideo: (String) -> Unit, openPlaylist: (Long) -> Unit) {
                     if (downloadedPlaylists.isEmpty() && looseSongs.isEmpty()) {
                         item { EmptyHint("No downloaded playlists yet. Open a playlist and tap Download.") }
                     }
-                    if (songs.isNotEmpty()) {
+                    if (songs.isNotEmpty() && !picking) {
                         item {
                             if (!mixMode) {
                                 Row(
@@ -292,14 +339,19 @@ fun DownloadsScreen(openVideo: (String) -> Unit, openPlaylist: (Long) -> Unit) {
                         val id = p.playlist.id
                         DownloadedPlaylistRow(
                             p,
-                            selecting = mixMode,
-                            selected = id in mixSelected,
+                            selecting = mixMode || picking,
+                            selected = if (picking) id in pickedLists else id in mixSelected,
                             onShuffle = {
                                 scope.launch { shuffleDownloaded(container.library.playlistTracksOnce(id)) }
                             },
+                            // Long-press a playlist to start picking ones to delete.
+                            onLongPress = { if (!mixMode) { picking = true; pickedLists = pickedLists + id } },
                         ) {
-                            if (mixMode) mixSelected = if (id in mixSelected) mixSelected - id else mixSelected + id
-                            else openPlaylist(id)
+                            when {
+                                picking -> pickedLists = if (id in pickedLists) pickedLists - id else pickedLists + id
+                                mixMode -> mixSelected = if (id in mixSelected) mixSelected - id else mixSelected + id
+                                else -> openPlaylist(id)
+                            }
                         }
                     }
                     if (looseSongs.isNotEmpty()) {
@@ -366,11 +418,13 @@ private fun EmptyHint(text: String) {
 }
 
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun DownloadedPlaylistRow(
     p: PlaylistWithCount,
     selecting: Boolean,
     selected: Boolean,
     onShuffle: () -> Unit,
+    onLongPress: () -> Unit = {},
     onOpen: () -> Unit,
 ) {
     val complete = p.trackCount > 0 && p.downloadedCount >= p.trackCount
@@ -407,7 +461,7 @@ private fun DownloadedPlaylistRow(
                 }
             }
         },
-        modifier = Modifier.clickable(onClick = onOpen),
+        modifier = Modifier.combinedClickable(onClick = onOpen, onLongClick = onLongPress),
     )
 }
 
