@@ -80,15 +80,10 @@ fun SmartSearch(
         onSubmit(text)
     }
 
-    // Voice search: Android's own speech recogniser (Google), no extra permissions.
-    val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode == Activity.RESULT_OK) {
-            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (!spoken.isNullOrBlank()) {
-                onQueryChange(spoken)
-                submit(spoken)
-            }
-        }
+    // Voice search: speak in English or Arabic, no switching languages.
+    val startVoice = rememberVoiceSearch { spoken ->
+        onQueryChange(spoken)
+        submit(spoken)
     }
 
     LaunchedEffect(query, focused) {
@@ -108,16 +103,7 @@ fun SmartSearch(
                     if (query.isNotEmpty()) {
                         IconButton(onClick = { onQueryChange("") }) { Icon(Icons.Filled.Clear, "Clear") }
                     }
-                    IconButton(onClick = {
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Say what you want to hear or watch")
-                        try {
-                            voice.launch(intent)
-                        } catch (e: ActivityNotFoundException) {
-                            Toast.makeText(context, "Voice search needs the Google app on this phone", Toast.LENGTH_LONG).show()
-                        }
-                    }) { Icon(Icons.Filled.Mic, "Search by voice") }
+                    IconButton(onClick = startVoice) { Icon(Icons.Filled.Mic, "Search by voice") }
                 }
             },
             singleLine = true,
