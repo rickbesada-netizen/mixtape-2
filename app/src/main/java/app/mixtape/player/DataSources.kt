@@ -225,8 +225,26 @@ class YoutubeDataSource(private val http: OkHttpClient) : BaseDataSource(true) {
         return bytesRemaining
     }
 
-    /** Requests the next range, starting at [position]. */
+    /**
+     * Requests the next range, starting at [position]. A dropped connection is retried a couple of
+     * times before giving up; an expired link (403/410) isn't, so the player fetches a fresh one.
+     */
     private fun openChunk() {
+        var attempt = 0
+        while (true) {
+            try {
+                openChunkOnce()
+                return
+            } catch (e: IOException) {
+                val code = (e as? app.mixtape.core.net.HttpStatusException)?.code
+                if (code != null && code in 400..499 && code != 408 && code != 429) throw e
+                if (++attempt > 2) throw e
+                Thread.sleep(400L * attempt)
+            }
+        }
+    }
+
+    private fun openChunkOnce() {
         closeResponse()
         var last = position + chunkSize - 1
         if (end != UNKNOWN) last = minOf(last, end - 1)
@@ -269,10 +287,18 @@ class YoutubeDataSource(private val http: OkHttpClient) : BaseDataSource(true) {
             var toRead = length.toLong()
             if (bytesRemaining != C.LENGTH_UNSET.toLong()) toRead = minOf(toRead, bytesRemaining)
             if (!wholeFile && chunkEnd != UNKNOWN) toRead = minOf(toRead, chunkEnd - position)
-            val n = input?.read(buffer, offset, toRead.toInt()) ?: return C.RESULT_END_OF_INPUT
+            val n = try {
+                input?.read(buffer, offset, toRead.toInt()) ?: return C.RESULT_END_OF_INPUT
+            } catch (e: IOException) {
+                // Connection dropped mid-read: pick up from the same byte once.
+                if (retried || wholeFile) throw e
+                retried = true
+                openChunk()
+                continue
+            }
             if (n == -1) {
                 if (wholeFile || end == UNKNOWN || position >= end) return C.RESULT_END_OF_INPUT
-                // The chunk ended early (dropped connection): carry on from here once.
+                // The chunk ended early (dropped connection): carry on from here.
                 if (retried) throw IOException("YouTube stream ended early")
                 retried = true
                 openChunk()

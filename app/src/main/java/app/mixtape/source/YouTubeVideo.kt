@@ -105,6 +105,12 @@ object YouTubeVideo {
         cache[videoId]?.takeIf { System.currentTimeMillis() - it.at < FRESH_MS }?.options
     }
 
+    /** Drop what's saved for this video, so the next [options] gets fresh stream links. */
+    fun forget(videoId: String) = synchronized(cache) {
+        cache.remove(videoId)
+        loading.remove(videoId)
+    }
+
     /** Video details and streams, from the cache or shared with a load already running. */
     suspend fun options(videoId: String): VideoOptions {
         cached(videoId)?.let { return it }
