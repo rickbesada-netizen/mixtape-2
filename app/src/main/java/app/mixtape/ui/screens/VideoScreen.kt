@@ -379,6 +379,9 @@ private fun VideoScreenContent(
     var duration by remember { mutableLongStateOf(0L) }
     var isPlaying by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
+    /** The last playback error (dropped connection, expired link): the player reconnects by itself. */
+    var playError by remember { mutableStateOf<androidx.media3.common.PlaybackException?>(null) }
+    var reconnects by remember(videoId) { mutableIntStateOf(0) }
     var ended by remember { mutableStateOf(false) }
     var seekFlash by remember { mutableStateOf<String?>(null) }
     var handedOff by remember { mutableStateOf(false) }
@@ -442,6 +445,12 @@ private fun VideoScreenContent(
                 Pip.videoPlaying = playing
                 activity?.let { Pip.update(it) }
                 if (!playing) saveProgress()
+            }
+
+            // A network hiccup or an expired YouTube link used to stop the video (it looked like a
+            // random pause). Now it reconnects and carries on from the same spot.
+            override fun onPlayerError(e: androidx.media3.common.PlaybackException) {
+                playError = e
             }
 
             override fun onPlaybackStateChanged(state: Int) {
@@ -558,6 +567,48 @@ private fun VideoScreenContent(
             commentsLoading = false
         }
     }
+
+    LaunchedEffect(playError) {
+        val e = playError ?: return@LaunchedEffect
+        val at = player.currentPosition.coerceAtLeast(0)
+        if (reconnects >= 8) {
+            playError = null
+            error = "Lost the connection to this video. Check your internet and tap to try again."
+            return@LaunchedEffect
+        }
+        reconnects++
+        buffering = true
+        // Straight away the first time, then a little longer each try.
+        delay(if (reconnects == 1) 250L else minOf(1_000L * reconnects, 5_000L))
+        val offline = offlineFile
+        runCatching {
+            if (offline != null) {
+                player.prepare()
+            } else {
+                // Fresh stream links (they expire, and a link can go bad mid-video).
+                YouTubeVideo.forget(videoId)
+                val o = YouTubeVideo.options(videoId)
+                options = o
+                val was = selected
+                val choice = o.choices.firstOrNull { was != null && it.height == was.height && it.muxed == was.muxed } ?: o.pick(maxHeight)
+                if (o.choices.isEmpty() && o.hlsUrl != null) {
+                    player.setMediaSource(buildSource(container, null, null, o.hlsUrl))
+                } else {
+                    player.setMediaSource(buildSource(container, choice, null, null), at)
+                }
+                player.prepare()
+            }
+            player.play()
+        }.onFailure {
+            // Couldn't reach YouTube: try again shortly.
+            delay(2_000)
+            playError = androidx.media3.common.PlaybackException(it.message, it, androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+            return@LaunchedEffect
+        }
+        playError = null
+    }
+    // Playing fine for a while again: allow fresh reconnects later in a long video.
+    LaunchedEffect(isPlaying) { if (isPlaying) { delay(60_000); reconnects = 0 } }
 
     var firstChoice by remember { mutableStateOf(true) }
     LaunchedEffect(selected) {
